@@ -4,11 +4,23 @@
 # 在 my-default-settings (99-default-settings) 之后执行，完成品牌覆盖与安全收口
 #====================================================================
 
-# 1. 品牌与主机名统一为 Twrt
+# 1. 品牌、主机名与默认 LAN IP (192.168.11.1) 统一为 Twrt
 uci -q set system.@system[0].hostname='Twrt'
 uci -q set system.@system[0].zonename='Asia/Shanghai'
 uci -q set system.@system[0].timezone='CST-8'
 uci -q set system.@system[0].links='0'
+
+# 若当前 LAN 仍为上游默认的 192.168.1.1 或旧版 10.0.0.1，统一设为 192.168.11.1/24
+cur_lan_ip="$(uci -q get network.lan.ipaddr | awk '{print $1}')"
+case "${cur_lan_ip%%/*}" in
+	""|192.168.1.1|10.0.0.1)
+		uci -q delete network.lan.ipaddr
+		uci -q add_list network.lan.ipaddr='192.168.11.1/24'
+		cur_lan_ip='192.168.11.1'
+		;;
+esac
+lan_ip="${cur_lan_ip%%/*}"
+lan_ip="${lan_ip:-192.168.11.1}"
 
 # 2. 禁用 Kwrt 默认的后台静默 opkg 全量自动更新，防止捆绑包/风险配置被复活
 uci -q set wizard.default.autoupgrade_pkg='0' 2>/dev/null || true
@@ -16,9 +28,9 @@ if [ -f /etc/crontabs/root ]; then
 	sed -i '/51-opkg-upgrade/d' /etc/crontabs/root 2>/dev/null || true
 fi
 
-# 3. 修复 root 空密码漏洞：如果 /etc/shadow 中 root 为空密码，写入加密哈希（默认密码: root）
-if grep -q '^root::' /etc/shadow 2>/dev/null; then
-	sed -i 's|^root::|root:\$1\$TwrtSalt\$yQfUbPXNwm5I6uVSSQMf./:|' /etc/shadow
+# 3. 确保 root 默认密码为 root（修复空密码漏洞，使用加密哈希）
+if grep -qE '^root:(:|\*|\!):' /etc/shadow 2>/dev/null; then
+	sed -i 's|^root:[^:]*:|root:\$1\$TwrtSalt\$yQfUbPXNwm5I6uVSSQMf./:|' /etc/shadow
 fi
 
 # 4. 加固 SSH (Dropbear)：由 fw4 拦截 WAN 入站，保持 Interface 为空避免 procd 触发器导致 dropbear 无法启动
@@ -34,20 +46,37 @@ if [ -f /etc/config/ttyd ]; then
 	uci -q set ttyd.@ttyd[0].command='/bin/login'
 fi
 
-# 6. 加固 Nginx：80 端口补充 restrict_locally 内网限制，主机名设为 twrt
+# 6. 加固 Nginx 并同步快捷跳转地址为当前 LAN IP (192.168.11.1)
 if [ -f /etc/config/nginx ]; then
 	uci -q set nginx.default_server.server_name='twrt'
 	uci -q del_list nginx.default_server.include='restrict_locally'
 	uci -q add_list nginx.default_server.include='restrict_locally'
+	if [ -n "$(uci -q get nginx._sc_pw.return)" ]; then
+		uci -q set nginx._sc_pw.return="302 http://${lan_ip}/cgi-bin/luci/admin/services/passwall"
+	fi
+fi
+if [ -n "$(uci -q get wizard.pw.to_url)" ]; then
+	uci -q set wizard.pw.to_url="http://${lan_ip}/cgi-bin/luci/admin/services/passwall"
+fi
+if [ -f /etc/init.d/wizard ]; then
+	sed -i "s/10\.0\.0\.1/${lan_ip}/g" /etc/init.d/wizard 2>/dev/null || true
+fi
+if [ -f /www/luci-static/resources/view/system/flash.js ]; then
+	sed -i "s/10\.0\.0\.1/${lan_ip}/g; s/kwrt\.lan/twrt.lan/g" /www/luci-static/resources/view/system/flash.js 2>/dev/null || true
 fi
 
-# 7. 开启 Dnsmasq DNS 重绑定攻击防护 (Rebind Protection) 与缓存优化
+# 7. 开启 Dnsmasq DNS 重绑定攻击防护 (Rebind Protection)；若未由本地代理接管 DNS，则优化缓存
 if [ -f /etc/config/dhcp ]; then
 	uci -q set dhcp.@dnsmasq[0].rebind_protection='1'
 	uci -q set dhcp.@dnsmasq[0].rebind_localhost='1'
 	uci -q set dhcp.@dnsmasq[0].localservice='1'
-	uci -q set dhcp.@dnsmasq[0].cachesize='10000'
+	if [ "$(uci -q get dhcp.@dnsmasq[0].noresolv)" != '1' ] && [ "$(uci -q get dhcp.@dnsmasq[0].cachesize)" != '0' ]; then
+		uci -q set dhcp.@dnsmasq[0].cachesize='10000'
+	fi
 	uci -q set dhcp.@dnsmasq[0].dnsforwardmax='10000'
+	if [ -n "$(uci -q get dhcp._sc_pw.ip)" ]; then
+		uci -q set dhcp._sc_pw.ip="${lan_ip}"
+	fi
 fi
 
 # 8. 默认关闭 UPnP 自动打洞（可在 LuCI 界面按需手动开启），开启 ACL 校验
@@ -77,7 +106,7 @@ fi
 
 # 12. 清理 opkg.auto 中残留的冗余推广包并锁定 ignore 列表
 if [ -f /etc/config/opkg ]; then
-	for pkg in base-files my-default-settings app-meta-fastnet fastnet luci-app-fastnet luci-i18n-fastnet-zh-cn linkease-app-entry luci-lib-linkeaseauth luci-app-kulicloud luci-app-kuli-helper haproxy quickstart luci-app-quickstart luci-app-istorex luci-app-store aria2-openssl ruby libruby3.4 ruby-bigdecimal ruby-date ruby-digest ruby-enc ruby-io-nonblock ruby-io-wait ruby-ipaddr ruby-openssl ruby-pstore ruby-psych ruby-socket ruby-stringio ruby-yaml; do
+	for pkg in base-files my-default-settings app-meta-fastnet fastnet luci-app-fastnet luci-i18n-fastnet-zh-cn linkease-app-entry luci-lib-linkeaseauth luci-app-kulicloud haproxy quickstart luci-app-quickstart luci-app-istorex luci-app-store aria2-openssl ruby libruby3.4 ruby-bigdecimal ruby-date ruby-digest ruby-enc ruby-io-nonblock ruby-io-wait ruby-ipaddr ruby-openssl ruby-pstore ruby-psych ruby-socket ruby-stringio ruby-yaml; do
 		uci -q del_list opkg.auto.ipkg="$pkg" 2>/dev/null || true
 		uci -q del_list opkg.ignore.ipkg="$pkg" 2>/dev/null || true
 		uci -q add_list opkg.ignore.ipkg="$pkg"

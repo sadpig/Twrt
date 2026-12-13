@@ -19,7 +19,7 @@ rm -rf feeds/kiddin9/{fastnet,luci-app-fastnet,app-meta-fastnet,linkease-app-ent
 ./scripts/feeds install -a -p kiddin9 -f
 ./scripts/feeds install -a
 
-# 2. Twrt 版本与品牌定义 (替换默认 IP 为 10.0.0.1，系统标识改为 Twrt)
+# 2. Twrt 版本与品牌定义 (替换默认 IP 为 192.168.11.1，系统标识改为 Twrt)
 date_rev="$(date +%m.%d.%Y)"
 sed --follow-symlinks -i "s#%C\"#%C by Twrt\"#" package/base-files/files/etc/os-release
 sed -i -e '$a /etc/bench.log' \
@@ -29,7 +29,7 @@ sed -i -e '$a /etc/bench.log' \
 sed -i -e '/^\/etc\/profile/d' \
         -e '/^\/etc\/shinit/d' \
         package/base-files/Makefile
-sed -i "s/192.168.1/10.0.0/" package/base-files/files/bin/config_generate
+sed -i "s/192.168.1/192.168.11/" package/base-files/files/bin/config_generate
 sed -i "s#false; \\\#true; \\\#" include/download.mk
 
 # 3. 引入 ImmortalWrt / LEDE 核心增强特性 (FullCone NAT、NTFS3 UTF-8、无线功率解锁)
@@ -73,10 +73,11 @@ sed -i \
 	-e 's?../../lang?$(TOPDIR)/feeds/packages/lang?' \
 	package/feeds/kiddin9/*/Makefile 2>/dev/null || true
 
-# 5. 全局品牌重塑为 Twrt
+# 5. 全局品牌重塑为 Twrt，并统一默认管理 IP 为 192.168.11.1
 sed -i "s/OpenWrt/Twrt/g" package/base-files/files/bin/config_generate package/base-files/image-config.in package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc config/Config-images.in Config.in include/u-boot.mk include/version.mk || true
-sed -i "s/Kwrt/Twrt/g; s/kwrt/twrt/g" package/feeds/kiddin9/my-default-settings/files/etc/uci-defaults/99-default-settings 2>/dev/null || true
-sed -i "s/Kwrt/Twrt/g; s/kwrt\.lan/twrt.lan/g" package/feeds/kiddin9/luci-app-wizard/htdocs/luci-static/resources/view/wizard/initsetup.js 2>/dev/null || true
+sed -i "s/Kwrt/Twrt/g; s/kwrt/twrt/g; s/10\.0\.0\.1/192.168.11.1/g" package/feeds/kiddin9/my-default-settings/files/etc/uci-defaults/99-default-settings 2>/dev/null || true
+sed -i "s/Kwrt/Twrt/g; s/kwrt\.lan/twrt.lan/g; s/10\.0\.0\.1/192.168.11.1/g" package/feeds/kiddin9/luci-app-wizard/htdocs/luci-static/resources/view/wizard/initsetup.js package/feeds/kiddin9/luci-app-wizard/root/etc/init.d/wizard 2>/dev/null || true
+find feeds/ package/ -name "flash.js" -exec sed -i "s/10\.0\.0\.1/192.168.11.1/g; s/kwrt\.lan/twrt.lan/g" {} + 2>/dev/null || true
 
 # 移除状态页底部的 Kwrt 推广外链 (固件下载/赞助/TG群)
 find feeds/ package/ -name "10_system.js" -exec sed -i '/openwrt\.ai/d; /kiddin9\/Kwrt/d; /t\.me\/opkwrt/d' {} + 2>/dev/null || true

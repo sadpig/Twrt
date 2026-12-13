@@ -7,9 +7,9 @@
 #   ./build.sh menuconfig  # 打开交互式配置菜单
 #   ./build.sh compile        # 编译生成 Twrt 固件镜像
 #   ./build.sh all            # 一键执行 clone -> prepare -> compile
-#   ./build.sh apply-live     # 将 Twrt 品牌标识与安全加固直接应用到在线 R86S (10.0.0.1)
-#   ./build.sh upgrade-router # 将本地编译好的 Twrt 固件上传并保留配置刷入 R86S (10.0.0.1)
-#   ./build.sh ota            # 从 GitHub (sadpig/Twrt) 拉取最新云端编译固件并刷入 R86S (10.0.0.1)
+#   ./build.sh apply-live     # 将 Twrt 品牌标识与安全加固直接应用到在线 R86S (192.168.11.1)
+#   ./build.sh upgrade-router # 将本地编译好的 Twrt 固件上传并保留配置刷入 R86S (192.168.11.1)
+#   ./build.sh ota            # 从 GitHub (sadpig/Twrt) 拉取最新云端编译固件并刷入 R86S (192.168.11.1)
 #====================================================================
 set -euo pipefail
 
@@ -113,7 +113,7 @@ cmd_compile() {
 }
 
 cmd_apply_live() {
-	local router_ip="${1:-10.0.0.1}"
+	local router_ip="${1:-192.168.11.1}"
 	local router_pass="${ROUTER_PASS:-root}"
 	echo "==> 正在将 Twrt 品牌与安全加固配置直接同步到在线路由器 root@${router_ip} ..."
 	expect -c "
@@ -147,21 +147,21 @@ cmd_apply_live() {
 			sed -i \"s/menuentry \\\"Kwrt/menuentry \\\"Twrt/g\" /boot/grub/grub.cfg 2>/dev/null || true
 			sed -i \"/openwrt\\.ai/d; /kiddin9\\/Kwrt/d; /t\\.me\\/opkwrt/d\" /www/luci-static/resources/view/status/include/10_system.js 2>/dev/null || true
 
-			# 停止并彻底卸载在线路由器上残留的冗余/风险软件包与孤立依赖
-			for svc in haproxy fastnet kuli-helper kulicloud linkease-app-entry quickstart startdhns upnpd miniupnpd aria2; do
+			# 停止并彻底卸载在线路由器上残留的冗余/风险软件包与孤立依赖（保留用户自装代理如 kuli-helper/mihomo）
+			for svc in haproxy fastnet kulicloud linkease-app-entry quickstart startdhns upnpd miniupnpd aria2; do
 				/etc/init.d/\$svc stop 2>/dev/null || true
 				/etc/init.d/\$svc disable 2>/dev/null || true
 			done
 			opkg remove --force-depends \
 				app-meta-fastnet luci-i18n-fastnet-zh-cn luci-app-fastnet fastnet \
 				linkease-app-entry luci-lib-linkeaseauth \
-				luci-app-kuli-helper luci-app-kulicloud \
+				luci-app-kulicloud \
 				luci-app-quickstart quickstart luci-app-istorex luci-app-store \
 				haproxy luci-app-gpsysupgrade aria2-openssl \
 				ruby-bigdecimal ruby-date ruby-digest ruby-enc ruby-io-nonblock ruby-io-wait \
 				ruby-ipaddr ruby-openssl ruby-pstore ruby-psych ruby-socket ruby-stringio ruby-yaml \
 				ruby libruby3.4 2>/dev/null || true
-			rm -rf /etc/config/fastnet /etc/config/kulicloud /etc/config/kuli-helper /etc/config/quickstart /etc/config/istore /etc/config/istorex /etc/config/linkease_app_entry /etc/config/*-opkg /etc/config/*.backup /etc/nginx/*-opkg /etc/mihomo /tmp/mihomo 2>/dev/null || true
+			rm -rf /etc/config/fastnet /etc/config/kulicloud /etc/config/quickstart /etc/config/istore /etc/config/istorex /etc/config/linkease_app_entry /etc/config/*-opkg /etc/config/*.backup /etc/nginx/*-opkg 2>/dev/null || true
 
 			# 修复 /usr/lib/opkg/status 中 luci-app-fan 对不存在的 kmod-hwmon-pwmfan 的报错依赖
 			sed -i \"s/, kmod-hwmon-pwmfan//g\" /usr/lib/opkg/status 2>/dev/null || true
@@ -196,7 +196,7 @@ cmd_apply_live() {
 }
 
 cmd_upgrade_router() {
-	local router_ip="${1:-10.0.0.1}"
+	local router_ip="${1:-192.168.11.1}"
 	local img_file="${2:-}"
 	local router_pass="${ROUTER_PASS:-root}"
 
@@ -206,7 +206,7 @@ cmd_upgrade_router() {
 
 	if [ -z "${img_file}" ] || [ ! -f "${img_file}" ]; then
 		echo "错误: 未找到可刷写的固件文件 (*-combined-efi.img.gz)，请先编译或指定固件路径：" >&2
-		echo "  $0 upgrade-router 10.0.0.1 /path/to/twrt-x86-64-generic-squashfs-combined-efi.img.gz" >&2
+		echo "  $0 upgrade-router 192.168.11.1 /path/to/twrt-x86-64-generic-squashfs-combined-efi.img.gz" >&2
 		exit 1
 	fi
 
@@ -220,7 +220,7 @@ cmd_upgrade_router() {
 }
 
 cmd_ota() {
-	local router_ip="${1:-10.0.0.1}"
+	local router_ip="${1:-192.168.11.1}"
 	echo "==> 正在从 GitHub (sadpig/Twrt) 获取最新 Release 固件..."
 	local tmp_img
 	tmp_img="$(mktemp -t twrt-efi).img.gz"
@@ -235,9 +235,9 @@ case "${1:-help}" in
 	menuconfig)     cd "${OPENWRT_DIR}" && make menuconfig ;;
 	compile)        cmd_compile ;;
 	all)            cmd_clone && cmd_prepare && cmd_compile ;;
-	apply-live)     cmd_apply_live "${2:-10.0.0.1}" ;;
-	upgrade-router) cmd_upgrade_router "${2:-10.0.0.1}" "${3:-}" ;;
-	ota)            cmd_ota "${2:-10.0.0.1}" ;;
+	apply-live)     cmd_apply_live "${2:-192.168.11.1}" ;;
+	upgrade-router) cmd_upgrade_router "${2:-192.168.11.1}" "${3:-}" ;;
+	ota)            cmd_ota "${2:-192.168.11.1}" ;;
 	*)
 		echo "用法: $0 {clone|prepare|menuconfig|compile|all|apply-live [IP]|upgrade-router [IP] [IMG_PATH]|ota [IP]}"
 		exit 1
