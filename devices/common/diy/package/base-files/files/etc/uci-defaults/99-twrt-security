@@ -55,6 +55,9 @@ if [ -f /etc/config/nginx ]; then
 		uci -q set nginx._sc_pw.return="302 http://${lan_ip}/cgi-bin/luci/admin/services/passwall"
 	fi
 fi
+if [ -f /etc/nginx/conf.d/luci.locations ] && ! grep -q "/cgi-bin/luci/admin/index" /etc/nginx/conf.d/luci.locations 2>/dev/null; then
+	sed -i '1i location = /cgi-bin/luci/admin/index {\n\t\treturn 302 /cgi-bin/luci/admin/dashboard;\n}' /etc/nginx/conf.d/luci.locations 2>/dev/null || true
+fi
 if [ -n "$(uci -q get wizard.pw.to_url)" ]; then
 	uci -q set wizard.pw.to_url="http://${lan_ip}/cgi-bin/luci/admin/services/passwall"
 fi
