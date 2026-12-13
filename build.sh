@@ -156,7 +156,7 @@ cmd_apply_live() {
 				app-meta-fastnet luci-i18n-fastnet-zh-cn luci-app-fastnet fastnet \
 				linkease-app-entry luci-lib-linkeaseauth \
 				luci-app-kulicloud \
-				luci-app-quickstart quickstart luci-app-istorex luci-app-store \
+				luci-app-quickstart quickstart luci-app-istorex luci-app-store luci-mod-dashboard \
 				haproxy luci-app-gpsysupgrade aria2-openssl \
 				ruby-bigdecimal ruby-date ruby-digest ruby-enc ruby-io-nonblock ruby-io-wait \
 				ruby-ipaddr ruby-openssl ruby-pstore ruby-psych ruby-socket ruby-stringio ruby-yaml \

@@ -109,7 +109,7 @@ fi
 
 # 12. 清理 opkg.auto 中残留的冗余推广包并锁定 ignore 列表
 if [ -f /etc/config/opkg ]; then
-	for pkg in base-files my-default-settings app-meta-fastnet fastnet luci-app-fastnet luci-i18n-fastnet-zh-cn linkease-app-entry luci-lib-linkeaseauth luci-app-kulicloud haproxy quickstart luci-app-quickstart luci-app-istorex luci-app-store aria2-openssl ruby libruby3.4 ruby-bigdecimal ruby-date ruby-digest ruby-enc ruby-io-nonblock ruby-io-wait ruby-ipaddr ruby-openssl ruby-pstore ruby-psych ruby-socket ruby-stringio ruby-yaml; do
+	for pkg in base-files my-default-settings luci-mod-dashboard app-meta-fastnet fastnet luci-app-fastnet luci-i18n-fastnet-zh-cn linkease-app-entry luci-lib-linkeaseauth luci-app-kulicloud haproxy quickstart luci-app-quickstart luci-app-istorex luci-app-store aria2-openssl ruby libruby3.4 ruby-bigdecimal ruby-date ruby-digest ruby-enc ruby-io-nonblock ruby-io-wait ruby-ipaddr ruby-openssl ruby-pstore ruby-psych ruby-socket ruby-stringio ruby-yaml; do
 		uci -q del_list opkg.auto.ipkg="$pkg" 2>/dev/null || true
 		uci -q del_list opkg.ignore.ipkg="$pkg" 2>/dev/null || true
 		uci -q add_list opkg.ignore.ipkg="$pkg"
