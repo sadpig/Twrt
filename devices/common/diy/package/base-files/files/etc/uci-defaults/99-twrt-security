@@ -10,13 +10,13 @@ uci -q set system.@system[0].zonename='Asia/Shanghai'
 uci -q set system.@system[0].timezone='CST-8'
 uci -q set system.@system[0].links='0'
 
-# 若当前 LAN 仍为上游默认的 192.168.1.1 或旧版 10.0.0.1，统一设为 192.168.11.1/24
+# 若当前 LAN 仍为上游默认的 192.168.1.1、旧版 10.0.0.1 或缺少 /24 掩码的 192.168.11.1，统一设为 192.168.11.1/24
 cur_lan_ip="$(uci -q get network.lan.ipaddr | awk '{print $1}')"
-case "${cur_lan_ip%%/*}" in
-	""|192.168.1.1|10.0.0.1)
+case "$cur_lan_ip" in
+	""|192.168.1.1|192.168.1.1/*|10.0.0.1|10.0.0.1/*|192.168.11.1)
 		uci -q delete network.lan.ipaddr
 		uci -q add_list network.lan.ipaddr='192.168.11.1/24'
-		cur_lan_ip='192.168.11.1'
+		cur_lan_ip='192.168.11.1/24'
 		;;
 esac
 lan_ip="${cur_lan_ip%%/*}"
@@ -103,9 +103,14 @@ fi
 uci -q set network.globals.packet_steering='0'
 uci -q delete network.globals.steering_flows 2>/dev/null || true
 
-# 11. 默认启用 Vantage 主题
+# 11. 默认启用 Vantage 主题并清理诊断默认域名
 if [ -d /usr/share/ucode/luci/template/themes/vantage ]; then
 	uci -q set luci.main.mediaurlbase='/luci-static/vantage'
+fi
+if [ -f /etc/config/luci ]; then
+	uci -q set luci.diag.dns='baidu.com'
+	uci -q set luci.diag.ping='223.5.5.5'
+	uci -q set luci.diag.route='223.5.5.5'
 fi
 
 # 12. 清理 opkg.auto 中残留的冗余推广包并锁定 ignore 列表
@@ -118,10 +123,10 @@ if [ -f /etc/config/opkg ]; then
 fi
 opkg flag hold base-files my-default-settings firewall4 2>/dev/null || true
 
-# 13. R86S 网卡持久化低延迟调优（全有线口关 EEE 根治 igb 闪断、Ring 扩容 4096、清 RPS、建均匀 TX XPS）
+# 13. R86S 网卡持久化低延迟调优（关 PCIe ASPM L1/L0s 与 EEE 根治 igb 闪断掉速、Ring 扩容 4096、清 RPS、1:1 IRQ-XPS 绑核与 CPU HWP 温控平衡）
 cat > /usr/sbin/twrt-nic-tune << 'EOF'
 #!/bin/sh
-# R86S (N5105 4C + 双10G mlx4 + 双2.5G igc + 1G igb) 网卡低延迟与多核队列调优
+# R86S (N5105 4C + 双10G mlx4 + 双2.5G igc + 1G igb) 网卡低延迟、PCIe ASPM、多核 IRQ/XPS 与温控调优
 tune_iface() {
 	local dev="$1"
 	[ -d "/sys/class/net/$dev/device" ] || return 0
@@ -130,7 +135,12 @@ tune_iface() {
 		drv="$(ethtool -i "$dev" 2>/dev/null | awk '/^driver:/ {print $2}')"
 		case "$drv" in
 			igc|igb)
+				# 关闭 Intel 网卡 PCIe ASPM L0s/L1，根治 I211(igb) "exceed max 2 second" 闪断及降速 100Mbps
+				for aspm in l0s_aspm l1_aspm l1_1_aspm l1_2_aspm; do
+					[ -w "/sys/class/net/$dev/device/link/$aspm" ] && echo 0 > "/sys/class/net/$dev/device/link/$aspm" 2>/dev/null || true
+				done
 				ethtool --set-eee "$dev" eee off 2>/dev/null || true
+				ethtool -s "$dev" wol d 2>/dev/null || true
 				ethtool -G "$dev" rx 4096 tx 4096 2>/dev/null || true
 				;;
 			mlx4_en|mlx4_core|mlx5_core|ixgbe)
@@ -166,6 +176,33 @@ tune_iface() {
 	done
 }
 
+# 将多队列网卡 MSI-X 中断 1:1 绑定至对应 XPS CPU 核心，消除跨核缓存抖动
+pin_irqs() {
+	local ncpu irq name cpu
+	ncpu="$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)"
+	[ "$ncpu" -ge 4 ] || return 0
+	awk '/(eth[0-9]+-(TxRx|rx|tx)-[0-9]+|mlx4-[1-4]@)/ {
+		irq=$1; sub(/:$/, "", irq);
+		print irq, $NF;
+	}' /proc/interrupts 2>/dev/null | while read -r irq name; do
+		cpu=""
+		case "$name" in
+			*-TxRx-0|mlx4-1@*|*-rx-0) cpu=0 ;;
+			*-TxRx-1|mlx4-2@*|*-rx-1) cpu=1 ;;
+			*-TxRx-2|mlx4-3@*|*-tx-0) cpu=2 ;;
+			*-TxRx-3|mlx4-4@*|*-tx-1) cpu=3 ;;
+		esac
+		[ -n "$cpu" ] && [ -w "/proc/irq/$irq/smp_affinity_list" ] && echo "$cpu" > "/proc/irq/$irq/smp_affinity_list" 2>/dev/null || true
+	done
+}
+
+# Intel HWP 能效温控平衡：低载降温同时保持突发 2.9GHz 睿频
+tune_cpu_epp() {
+	for f in /sys/devices/system/cpu/cpu[0-9]*/cpufreq/energy_performance_preference; do
+		[ -w "$f" ] && echo balance_power > "$f" 2>/dev/null || true
+	done
+}
+
 sysctl -w net.core.rps_sock_flow_entries=0 >/dev/null 2>&1 || true
 
 if [ -n "${1:-}" ]; then
@@ -175,6 +212,8 @@ else
 		[ -e "$d" ] && tune_iface "$(basename "$d")"
 	done
 fi
+pin_irqs
+tune_cpu_epp
 exit 0
 EOF
 chmod 755 /usr/sbin/twrt-nic-tune

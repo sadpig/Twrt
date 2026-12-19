@@ -211,11 +211,26 @@ cmd_upgrade_router() {
 	fi
 
 	echo "==> 准备上传固件 $(basename "${img_file}") 到 root@${router_ip}:/tmp/firmware.img.gz ..."
-	sshpass -p "${router_pass}" scp -o StrictHostKeyChecking=accept-new "${img_file}" "root@${router_ip}:/tmp/firmware.img.gz"
+	expect -c "
+		set timeout 180
+		spawn scp -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \"${img_file}\" \"root@${router_ip}:/tmp/firmware.img.gz\"
+		expect \"*assword:*\" { send \"${router_pass}\r\" }
+		expect eof
+	"
 	echo "==> 正在校验固件..."
-	sshpass -p "${router_pass}" ssh -o StrictHostKeyChecking=accept-new "root@${router_ip}" "sysupgrade --test /tmp/firmware.img.gz"
+	expect -c "
+		set timeout 60
+		spawn ssh -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \"root@${router_ip}\" \"sysupgrade --test /tmp/firmware.img.gz\"
+		expect \"*assword:*\" { send \"${router_pass}\r\" }
+		expect eof
+	"
 	echo "==> 校验通过，开始执行保留配置升级 (sysupgrade -v /tmp/firmware.img.gz)..."
-	sshpass -p "${router_pass}" ssh -o StrictHostKeyChecking=accept-new "root@${router_ip}" "sysupgrade -v /tmp/firmware.img.gz" || true
+	expect -c "
+		set timeout 120
+		spawn ssh -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \"root@${router_ip}\" \"sysupgrade -v /tmp/firmware.img.gz\"
+		expect \"*assword:*\" { send \"${router_pass}\r\" }
+		expect eof
+	" || true
 	echo "==> 路由器正在重启并完成升级，请等待约 60 秒后重连 ${router_ip}。"
 }
 
