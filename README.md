@@ -40,7 +40,8 @@
 | **`eth2`（Intel I211 `igb`）闪断与降速 100M** | PCIe ASPM L1 开启 + 链路震荡触发 `igb: exceed max 2 second`，反复掉线并降至 100Mb/s | `twrt-nic-tune` 持久化关闭 Intel 网卡 PCIe ASPM L0s/L1、EEE 与 WoL，触发重协商后稳定锁回 `1000Mb/s Full Duplex` |
 | **多队列网卡 IRQ 与 XPS 错位** | `eth1`/`mlx4` 的 MSI-X 中断核心与 TX XPS 队列错位 1 核，转发存在跨核缓存抖动 | `twrt-nic-tune` 将多队列网卡 MSI-X 中断 1:1 精准绑核，并关闭冗余软件 RPS 释放硬件 4 队列 RSS |
 | **R86S 待机高温与 LAN 掩码缺失** | 满频 HWP 策略致待机 63°C；`network.lan.ipaddr` 缺少 `/24` 掩码 | CPU HWP 调整为 `balance_power`（待机核心降至 54°C）；规范 `192.168.11.1/24`；诊断默认域名改为国内可达地址 |
-| **BBR 拥塞控制被重置** | `firewall` 服务启动/重载时因未设置 `firewall.@defaults[0].tcpcca` 强制将 `bbr` 重置回 `cubic` | 显式写入 `firewall.@defaults[0].tcpcca='bbr'` 并注入 `/etc/sysctl.d/98-twrt-r86s.conf`（32MB 缓冲区 + TFO=3 + Conntrack 加速回收 + ARP 扩容） |
+| **BBR 拥塞控制与 Conntrack 误丢包** | `firewall` 重载覆盖 BBR 回 `cubic`；缺 `sch_fq`；Conntrack 严格窗口校验误丢大量 `INVALID` 包（~2.7%） | 内置 `kmod-sched` (`sch_fq`) + `tc-tiny` 解锁 **BBR+FQ 原生 Pacing**；开启 `nf_conntrack_tcp_be_liberal=1` + `tcp_no_window_check=1`；设置 `tcp_notsent_lowat=128KB`、32MB 缓冲、`dev_weight=128`、`netdev_budget=1200` |
+| **10G/2.5G UDP 转发与中断聚合** | 全网口 `rx-udp-gro-forwarding=off`、`txqueuelen=1000`、`igc/igb` 中断聚合激进 (`3us`) | 全网口开启 `rx-udp-gro-forwarding on`；10G `txqueuelen=4096` / 2.5G `2048`；`igc/igb` 聚合调至 `16us` 降低硬中断 5× |
 | **凌晨定时升级复活推广包** | `/etc/crontabs/root` 每天 04:49 执行 `51-opkg-upgrade`，自动将 `fastnet` / `kuli-helper` 等重新拉起 | 默认禁用 `autoupgrade_pkg`、移除定时静默升级任务，并从 `opkg.auto` 清理推广包 |
 | **`root` 空密码漏洞** | `passwd` 脚本失效导致 `/etc/shadow` 为空密码，任意人免密直通 | `99-twrt-security` 直接写入加密密码哈希（默认密码 `root`），杜绝空密码裸奔 |
 | **FastNet 外网暴露** | 默认安装 `fastnet` 且无 Token 认证，防火墙在 WAN 口放行 TCP `3200` | 从编译源彻底剔除 `fastnet` 与 `linkease-app-entry`，并清除防火墙 `3200` 端口规则 |
