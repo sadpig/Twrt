@@ -163,8 +163,8 @@ cmd_apply_live() {
 				ruby libruby3.4 2>/dev/null || true
 			rm -rf /etc/config/fastnet /etc/config/kulicloud /etc/config/quickstart /etc/config/istore /etc/config/istorex /etc/config/linkease_app_entry /etc/config/*-opkg /etc/config/*.backup /etc/nginx/*-opkg 2>/dev/null || true
 
-			# 修复 /usr/lib/opkg/status 中 luci-app-fan 对不存在的 kmod-hwmon-pwmfan 的报错依赖
-			sed -i \"s/, kmod-hwmon-pwmfan//g\" /usr/lib/opkg/status 2>/dev/null || true
+			# 修复 /usr/lib/opkg/status 中 luci-app-fan / firewall4 的无效依赖报错
+			sed -i \"s/, kmod-hwmon-pwmfan//g; s/, kmod-nft-nat6//g\" /usr/lib/opkg/status 2>/dev/null || true
 
 			# 若 smartdns 处于带 _rc 后缀的旧版，清理旧 status 记录并重装源中最新正式版
 			if grep -A 3 \"^Package: smartdns\$\" /usr/lib/opkg/status 2>/dev/null | grep -q \"Version:.*_rc\"; then
