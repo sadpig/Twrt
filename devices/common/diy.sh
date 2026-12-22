@@ -89,8 +89,13 @@ find feeds/ package/ -name "package-manager.js" -exec sed -i \
 	-e "s/dest\.pkgs\[pkg\.name\] = dest\.pkgs\[pkg\.name\] ? dest\.pkgs\[pkg\.name\] : pkg;/dest.pkgs[pkg.name] = (dest.pkgs[pkg.name] \&\& compareVersion(dest.pkgs[pkg.name].version, pkg.version) >= 0) ? dest.pkgs[pkg.name] : pkg;/" \
 	{} + 2>/dev/null || true
 
+# 6.5 编译期直接修补 PassWall 26.12 上游缺陷 (Xray Bootstrap DNS、PSW_OUTPUT_DNS 自环、Hysteria2 pinSHA256/MTU、subscribe 布尔参数)
+if [ -f "devices/common/diy/package/base-files/files/usr/sbin/twrt-passwall-fix" ] && [ -d "feeds/kiddin9/luci-app-passwall" ]; then
+	sh "devices/common/diy/package/base-files/files/usr/sbin/twrt-passwall-fix" "feeds/kiddin9/luci-app-passwall"
+fi
+
 # 7. 默认 Wi-Fi 国家码设为 CN 并默认启用
 sed -i -e "s/set \${s}.country='\${country || ''}'/set \${s}.country='\${country || \"CN\"}'/g" -e "s/set \${s}.disabled=.*/set \${s}.disabled='0'/" package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc
 
-chmod +x package/base-files/files/etc/uci-defaults/* package/base-files/files/usr/sbin/* 2>/dev/null || true
+chmod +x diy/package/base-files/files/etc/uci-defaults/* diy/package/base-files/files/etc/init.d/* diy/package/base-files/files/usr/sbin/* package/base-files/files/etc/uci-defaults/* package/base-files/files/etc/init.d/* package/base-files/files/usr/sbin/* 2>/dev/null || true
 rm -rf package/feeds/packages/jool package/feeds/routing/batman-adv

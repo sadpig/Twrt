@@ -132,6 +132,18 @@ cmd_apply_live() {
 		expect eof
 
 		spawn scp -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \
+			\"${ROOT_DIR}/devices/common/diy/package/base-files/files/usr/sbin/twrt-passwall-fix\" \
+			\"root@${router_ip}:/usr/sbin/twrt-passwall-fix\"
+		expect \"*assword:*\" { send \"${router_pass}\r\" }
+		expect eof
+
+		spawn scp -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \
+			\"${ROOT_DIR}/devices/common/diy/package/base-files/files/etc/init.d/twrt-passwall-fix\" \
+			\"root@${router_ip}:/etc/init.d/twrt-passwall-fix\"
+		expect \"*assword:*\" { send \"${router_pass}\r\" }
+		expect eof
+
+		spawn scp -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \
 			\"${ROOT_DIR}/devices/common/diy/package/base-files/files/etc/uci-defaults/99-twrt-security\" \
 			\"root@${router_ip}:/tmp/99-twrt-security\"
 		expect \"*assword:*\" { send \"${router_pass}\r\" }
@@ -140,7 +152,9 @@ cmd_apply_live() {
 	expect -c "
 		set timeout 120
 		spawn ssh -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \"root@${router_ip}\" {
-			chmod +x /usr/sbin/twrt-upgrade
+			chmod +x /usr/sbin/twrt-upgrade /usr/sbin/twrt-passwall-fix /etc/init.d/twrt-passwall-fix
+			pw_fix_out=\$(/usr/sbin/twrt-passwall-fix 2>&1 || true)
+			[ -n \"\$pw_fix_out\" ] && echo \"\$pw_fix_out\"
 			sh /tmp/99-twrt-security
 			rm -f /tmp/99-twrt-security
 			sed -i \"s/Kwrt/Twrt/g; s/kwrt/twrt/g; s/Kiddin\x27/Twrt/g\" /etc/openwrt_release /etc/os-release /usr/lib/os-release /etc/device_info /etc/banner 2>/dev/null || true
@@ -187,6 +201,9 @@ cmd_apply_live() {
 			/etc/init.d/nginx reload 2>/dev/null || true
 			/etc/init.d/dnsmasq reload 2>/dev/null || true
 			/etc/init.d/firewall reload 2>/dev/null || true
+			if [ -n \"\$pw_fix_out\" ] && [ \"\$(uci -q get passwall.@global[0].enabled)\" = \"1\" ] && [ -x /etc/init.d/passwall ]; then
+				/etc/init.d/passwall restart 2>/dev/null || true
+			fi
 			rm -rf /tmp/luci-*
 		}
 		expect \"*assword:*\" { send \"${router_pass}\r\" }

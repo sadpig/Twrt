@@ -298,8 +298,8 @@ if [ -x /etc/init.d/wsdd2 ] && [ -z "$(uci -q get samba4.@sambashare[0])" ]; the
 	/etc/init.d/wsdd2 disable 2>/dev/null || true
 fi
 
-# 保护代理配置与网卡调优脚本不被 sysupgrade 清除
-for p in /etc/mihomo/ /etc/config/kuli-helper /etc/sysctl.d/98-twrt-r86s.conf /etc/hotplug.d/net/50-twrt-nic-tuning /usr/sbin/twrt-nic-tune; do
+# 保护代理配置、PassWall 自愈补丁与网卡调优脚本不被 sysupgrade 清除
+for p in /etc/mihomo/ /etc/config/kuli-helper /etc/sysctl.d/98-twrt-r86s.conf /etc/hotplug.d/net/50-twrt-nic-tuning /usr/sbin/twrt-nic-tune /usr/sbin/twrt-passwall-fix /etc/init.d/twrt-passwall-fix; do
 	grep -qxF "$p" /etc/sysupgrade.conf 2>/dev/null || echo "$p" >> /etc/sysupgrade.conf
 done
 
@@ -388,12 +388,12 @@ if [ -f /www/luci-static/resources/view/package-manager.js ]; then
 		/www/luci-static/resources/view/package-manager.js 2>/dev/null || true
 fi
 
-# 17. 修复 PassWall 26.12 util_xray.lua 将 dns-in-bootstrap (本地宽带DNS) 插到 dns.servers[1] 覆盖全局远程 DoH 的上游 Bug
-if [ -f /usr/lib/lua/luci/passwall/util_xray.lua ] && grep -q "table.insert(dns.servers, 1, new_dns_server)" /usr/lib/lua/luci/passwall/util_xray.lua 2>/dev/null; then
-	sed -i \
-		-e 's/new_dns_server\.finalQuery = true/new_dns_server.finalQuery = true\n\t\t\tnew_dns_server.skipFallback = true/' \
-		-e 's/table\.insert(dns\.servers, 1, new_dns_server)/table.insert(dns.servers, 2, new_dns_server)/' \
-		/usr/lib/lua/luci/passwall/util_xray.lua 2>/dev/null || true
+# 17. 修复 PassWall 26.12 多项上游 Bug（Xray 3 处 Bootstrap DNS 抢占污染、nftables/iptables PSW_OUTPUT_DNS 自环、Hysteria2 pinSHA256/MTU、subscribe 布尔参数）并启用开机自愈
+if [ -x /usr/sbin/twrt-passwall-fix ]; then
+	/usr/sbin/twrt-passwall-fix >/dev/null 2>&1 || true
+fi
+if [ -x /etc/init.d/twrt-passwall-fix ]; then
+	/etc/init.d/twrt-passwall-fix enable 2>/dev/null || true
 fi
 
 uci -q commit

@@ -1,0 +1,294 @@
+#!/bin/sh
+#====================================================================
+# Twrt PassWall 上游缺陷自动修复脚本 (twrt-passwall-fix)
+# 适用场景:
+#   1. 固件编译期 (devices/common/diy.sh): twrt-passwall-fix <passwall源码目录>
+#   2. 路由器首次启动 (99-twrt-security) / 每次开机 (START=90 早于 PassWall START=99)
+#   3. 在线升级 PassWall 后手动或由 ./build.sh apply-live 幂等执行
+#
+# 修复清单 (luci-app-passwall 26.12.x):
+#   1. util_xray.lua: dns-direct-bootstrap / dns-remote-bootstrap / dns-in-bootstrap
+#      被错插到 dns.servers[1] 且缺 skipFallback = true，导致 DoH 被本地 DNS 抢占污染
+#   2. nftables.sh & iptables.sh: PSW_OUTPUT_DNS 链漏放行 REMOTE_DNS:53，导致
+#      dns_mode=tcp / udp 形成 53 -> 11400 -> chinadns-ng -> 53 无限自环打爆 dnsmasq
+#   3. util_hysteria2.lua: 含 pinSHA256 指纹固定的自签节点漏设 insecure=true（对齐
+#      util_sing-box.lua 逻辑），以及 disablePathMTUDiscovery 字符串 "0" 误判为 true
+#   4. subscribe.lua: 订阅解析仅识别 "1"/"0"，漏识别 insecure=true/false 布尔参数及
+#      部分协议分支的 allowInsecure 大小写写法
+#====================================================================
+set -eu
+
+TARGET_ROOT="${1:-/}"
+PATCHED_COUNT=0
+FAILED_COUNT=0
+
+commit_if_changed() {
+	local orig="$1"
+	local tmp="$2"
+	local kind="$3"
+
+	if [ ! -s "$tmp" ]; then
+		rm -f "$tmp"
+		return 0
+	fi
+
+	if cmp -s "$orig" "$tmp" 2>/dev/null; then
+		rm -f "$tmp"
+		return 0
+	fi
+
+	case "$kind" in
+		sh)
+			if ! sh -n "$tmp" >/dev/null 2>&1; then
+				echo "[twrt-passwall-fix] 错误: 语法校验失败，已放弃修改 $orig" >&2
+				rm -f "$tmp"
+				FAILED_COUNT=$((FAILED_COUNT + 1))
+				return 0
+			fi
+			;;
+		lua)
+			if command -v lua >/dev/null 2>&1; then
+				if ! TWRT_LUA_CHK="$tmp" lua -e 'assert(loadfile(os.getenv("TWRT_LUA_CHK")))' >/dev/null 2>&1; then
+					echo "[twrt-passwall-fix] 错误: Lua 语法校验失败，已放弃修改 $orig" >&2
+					rm -f "$tmp"
+					FAILED_COUNT=$((FAILED_COUNT + 1))
+					return 0
+				fi
+			fi
+			;;
+	esac
+
+	# 保留原文件权限后原子覆盖
+	if [ -x "$orig" ]; then
+		chmod 755 "$tmp" 2>/dev/null || true
+	else
+		chmod 644 "$tmp" 2>/dev/null || true
+	fi
+	mv -f "$tmp" "$orig"
+	PATCHED_COUNT=$((PATCHED_COUNT + 1))
+	echo "[twrt-passwall-fix] 已修复: $orig"
+	return 0
+}
+
+patch_util_xray() {
+	local f="$1"
+	[ -f "$f" ] || return 0
+	local tmp="${f}.twrt.tmp.$$"
+
+	awk '
+	BEGIN {
+		has_prev = 0
+		prev = ""
+		in_boot_tbl = 0
+		boot_has_skip = 0
+		boot_indent = ""
+		in_in_boot = 0
+		in_boot_has_skip = 0
+	}
+	{
+		line = $0
+
+		# 1) dns-direct-bootstrap / dns-remote-bootstrap:
+		#    避免插到 dns.servers[1] 抢占主 DNS，并补齐 skipFallback = true
+		if (has_prev && index(prev, "table.insert(dns.servers, 1, {") > 0 &&
+		    (index(line, "tag = \"dns-direct-bootstrap\"") > 0 || index(line, "tag = \"dns-remote-bootstrap\"") > 0)) {
+			sub(/table\.insert\(dns\.servers, 1, \{/, "table.insert(dns.servers, {", prev)
+		}
+
+		if (has_prev) {
+			print prev
+		}
+
+		if (index(line, "tag = \"dns-direct-bootstrap\"") > 0 || index(line, "tag = \"dns-remote-bootstrap\"") > 0) {
+			in_boot_tbl = 1
+			boot_has_skip = 0
+			boot_indent = line
+			sub(/[^ \t].*$/, "", boot_indent)
+		} else if (in_boot_tbl) {
+			if (index(line, "skipFallback") > 0) {
+				boot_has_skip = 1
+			} else if (line ~ /^[ \t]*\}\)/) {
+				if (!boot_has_skip) {
+					print boot_indent "skipFallback = true,"
+				}
+				in_boot_tbl = 0
+			}
+		}
+
+		# 2) dns-in-bootstrap:
+		#    补齐 new_dns_server.skipFallback = true 并改为末尾追加 table.insert(dns.servers, new_dns_server)
+		if (index(line, "new_dns_server.tag = \"dns-in-bootstrap\"") > 0) {
+			in_in_boot = 1
+			in_boot_has_skip = 0
+		} else if (in_in_boot) {
+			if (index(line, "skipFallback") > 0) {
+				in_boot_has_skip = 1
+			} else if (index(line, "table.insert(dns.servers,") > 0 && index(line, "new_dns_server)") > 0) {
+				if (!in_boot_has_skip) {
+					ind = line
+					sub(/[^ \t].*$/, "", ind)
+					print ind "new_dns_server.skipFallback = true"
+				}
+				sub(/table\.insert\(dns\.servers, [12], new_dns_server\)/, "table.insert(dns.servers, new_dns_server)", line)
+				in_in_boot = 0
+			}
+		}
+
+		prev = line
+		has_prev = 1
+	}
+	END {
+		if (has_prev) {
+			print prev
+		}
+	}
+	' "$f" > "$tmp"
+
+	commit_if_changed "$f" "$tmp" "lua"
+}
+
+patch_nftables() {
+	local f="$1"
+	[ -f "$f" ] || return 0
+	local tmp="${f}.twrt.tmp.$$"
+	awk '
+	{
+		if (!did_dns && index($0, "twrt-fix: PSW_OUTPUT_DNS REMOTE_DNS") > 0) {
+			did_dns = 1
+		}
+		if (!did_dns && index($0, "PSW_OUTPUT_DNS meta l4proto udp udp dport 53 counter redirect to :$DNS_REDIRECT_PORT") > 0) {
+			print "\t\t\t\t# twrt-fix: PSW_OUTPUT_DNS REMOTE_DNS bypass (prevent 53 -> DNS_REDIRECT_PORT loop in tcp/udp dns_mode)"
+			print "\t\t\t\tif [ -n \"$REMOTE_DNS\" ] && { [ \"$TCP_PROXY_DNS\" = \"1\" ] || [ -n \"$UDP_PROXY_DNS\" ]; }; then"
+			print "\t\t\t\t\t_psw_output_dns_bypass() {"
+			print "\t\t\t\t\t\t[ -n \"${2}\" ] && [ \"${3:-53}\" = \"53\" ] || return 0"
+			print "\t\t\t\t\t\techo \"${2}\" | grep -qE \"^[0-9.]+$|:\" || return 0"
+			print "\t\t\t\t\t\tif echo \"${2}\" | grep -q -v \":\"; then"
+			print "\t\t\t\t\t\t\t[ \"$TCP_PROXY_DNS\" = \"1\" ] && nft \"add rule $NFTABLE_NAME PSW_OUTPUT_DNS ip daddr ${2} tcp dport 53 counter return\""
+			print "\t\t\t\t\t\t\t[ -n \"$UDP_PROXY_DNS\" ] && nft \"add rule $NFTABLE_NAME PSW_OUTPUT_DNS ip daddr ${2} udp dport 53 counter return\""
+			print "\t\t\t\t\t\telse"
+			print "\t\t\t\t\t\t\t[ \"$TCP_PROXY_DNS\" = \"1\" ] && nft \"add rule $NFTABLE_NAME PSW_OUTPUT_DNS ip6 daddr ${2} tcp dport 53 counter return\""
+			print "\t\t\t\t\t\t\t[ -n \"$UDP_PROXY_DNS\" ] && nft \"add rule $NFTABLE_NAME PSW_OUTPUT_DNS ip6 daddr ${2} udp dport 53 counter return\""
+			print "\t\t\t\t\t\tfi"
+			print "\t\t\t\t\t}"
+			print "\t\t\t\t\thosts_foreach REMOTE_DNS _psw_output_dns_bypass 53"
+			print "\t\t\t\tfi"
+			did_dns = 1
+		}
+		# 避免 insert 到链顶的 REMOTE_DNS 转发规则劫持已打 0xff 直连标记的出站连接
+		if (index($0, "meta mark and 0xff != 0xff") == 0) {
+			if (index($0, "insert rule $NFTABLE_NAME PSW_OUTPUT_NAT ip protocol tcp ip daddr ${2} tcp dport ${3} $(REDIRECT $REDIR_PORT)") > 0) {
+				sub(/tcp dport \$\{3\} \$\(REDIRECT \$REDIR_PORT\)/, "tcp dport ${3} meta mark and 0xff != 0xff $(REDIRECT $REDIR_PORT)")
+			} else if (index($0, "insert rule $NFTABLE_NAME PSW_OUTPUT_MANGLE ip protocol tcp ip daddr ${2} tcp dport ${3} counter jump PSW_RULE") > 0) {
+				sub(/tcp dport \$\{3\} counter jump PSW_RULE/, "tcp dport ${3} meta mark and 0xff != 0xff counter jump PSW_RULE")
+			} else if (index($0, "insert rule $NFTABLE_NAME PSW_OUTPUT_MANGLE_V6 meta l4proto tcp ip6 daddr ${2} tcp dport ${3} counter jump PSW_RULE") > 0) {
+				sub(/tcp dport \$\{3\} counter jump PSW_RULE/, "tcp dport ${3} meta mark and 0xff != 0xff counter jump PSW_RULE")
+			} else if (index($0, "insert rule $NFTABLE_NAME PSW_OUTPUT_MANGLE ip protocol udp ip daddr ${2} udp dport ${3} counter jump PSW_RULE") > 0) {
+				sub(/udp dport \$\{3\} counter jump PSW_RULE/, "udp dport ${3} meta mark and 0xff != 0xff counter jump PSW_RULE")
+			} else if (index($0, "insert rule $NFTABLE_NAME PSW_OUTPUT_MANGLE_V6 meta l4proto udp ip6 daddr ${2} udp dport ${3} counter jump PSW_RULE") > 0) {
+				sub(/udp dport \$\{3\} counter jump PSW_RULE/, "udp dport ${3} meta mark and 0xff != 0xff counter jump PSW_RULE")
+			}
+		}
+		print
+	}
+	' "$f" > "$tmp"
+
+	commit_if_changed "$f" "$tmp" "sh"
+}
+
+patch_iptables() {
+	local f="$1"
+	[ -f "$f" ] || return 0
+	grep -q "twrt-fix: PSW_OUTPUT_DNS REMOTE_DNS" "$f" 2>/dev/null && return 0
+	grep -q 'PSW_OUTPUT_DNS -p udp --dport 53 -j REDIRECT --to-ports \$DNS_REDIRECT_PORT' "$f" 2>/dev/null || return 0
+
+	local tmp="${f}.twrt.tmp.$$"
+	awk '
+	!done && index($0, "PSW_OUTPUT_DNS -p udp --dport 53 -j REDIRECT --to-ports $DNS_REDIRECT_PORT") > 0 {
+		print "\t\t\t\t# twrt-fix: PSW_OUTPUT_DNS REMOTE_DNS bypass (prevent 53 -> DNS_REDIRECT_PORT loop in tcp/udp dns_mode)"
+		print "\t\t\t\tif [ -n \"$REMOTE_DNS\" ] && { [ \"$TCP_PROXY_DNS\" = \"1\" ] || [ -n \"$UDP_PROXY_DNS\" ]; }; then"
+		print "\t\t\t\t\t_psw_output_dns_bypass() {"
+		print "\t\t\t\t\t\t[ -n \"${2}\" ] && [ \"${3:-53}\" = \"53\" ] || return 0"
+		print "\t\t\t\t\t\techo \"${2}\" | grep -qE \"^[0-9.]+$|:\" || return 0"
+		print "\t\t\t\t\t\tif echo \"${2}\" | grep -q -v \":\"; then"
+		print "\t\t\t\t\t\t\t[ \"$TCP_PROXY_DNS\" = \"1\" ] && $ipt_n -A PSW_OUTPUT_DNS -p tcp -d \"${2}\" --dport 53 -j RETURN"
+		print "\t\t\t\t\t\t\t[ -n \"$UDP_PROXY_DNS\" ] && $ipt_n -A PSW_OUTPUT_DNS -p udp -d \"${2}\" --dport 53 -j RETURN"
+		print "\t\t\t\t\t\telse"
+		print "\t\t\t\t\t\t\t[ \"$TCP_PROXY_DNS\" = \"1\" ] && $ip6t_n -A PSW_OUTPUT_DNS -p tcp -d \"${2}\" --dport 53 -j RETURN 2>/dev/null"
+		print "\t\t\t\t\t\t\t[ -n \"$UDP_PROXY_DNS\" ] && $ip6t_n -A PSW_OUTPUT_DNS -p udp -d \"${2}\" --dport 53 -j RETURN 2>/dev/null"
+		print "\t\t\t\t\t\tfi"
+		print "\t\t\t\t\t}"
+		print "\t\t\t\t\thosts_foreach REMOTE_DNS _psw_output_dns_bypass 53"
+		print "\t\t\t\tfi"
+		done = 1
+	}
+	{ print }
+	' "$f" > "$tmp"
+
+	commit_if_changed "$f" "$tmp" "sh"
+}
+
+patch_util_hysteria2() {
+	local f="$1"
+	[ -f "$f" ] || return 0
+	local tmp="${f}.twrt.tmp.$$"
+
+	awk '
+	{
+		# 1) pinSHA256 证书指纹固定节点需同时开启 tls.insecure=true，避免 Go x509 先因自签证书缺 SAN 拒连
+		if (index($0, "insecure = (node.tls_allowInsecure == \"1\") and true or false,") > 0) {
+			sub(/insecure = \(node\.tls_allowInsecure == "1"\) and true or false,/,
+			    "insecure = (node.tls_allowInsecure == \"1\" or (node.tls_pinSHA256 and node.tls_pinSHA256 ~= \"\")) and true or false,")
+		}
+		# 2) 修复 Lua 中字符串 "0" 被误判为真值导致 disablePathMTUDiscovery 恒为 true 的 Bug
+		if (index($0, "disablePathMTUDiscovery = (node.hysteria2_disable_mtu_discovery) and true or false,") > 0) {
+			sub(/disablePathMTUDiscovery = \(node\.hysteria2_disable_mtu_discovery\) and true or false,/,
+			    "disablePathMTUDiscovery = (node.hysteria2_disable_mtu_discovery == \"1\") and true or false,")
+		}
+		print
+	}
+	' "$f" > "$tmp"
+
+	commit_if_changed "$f" "$tmp" "lua"
+}
+
+patch_subscribe() {
+	local f="$1"
+	[ -f "$f" ] || return 0
+	local tmp="${f}.twrt.tmp.$$"
+
+	awk '
+	{
+		# 1) 兼容部分未小写化参数分支中的 allowInsecure 驼峰写法
+		if (index($0, "local insecure = params.allowinsecure or params.insecure") > 0 &&
+		    index($0, "params.allowInsecure") == 0) {
+			sub(/local insecure = params\.allowinsecure or params\.insecure/,
+			    "local insecure = params.allowinsecure or params.allowInsecure or params.insecure")
+		}
+		# 2) 同时识别订阅链接里的 "true"/"false" 布尔参数与 "1"/"0"
+		if (index($0, "result.tls_allowInsecure = (insecure == \"1\" or insecure == \"0\") and insecure or (sub_allowinsecure and \"1\" or \"0\")") > 0) {
+			sub(/result\.tls_allowInsecure = \(insecure == "1" or insecure == "0"\) and insecure or \(sub_allowinsecure and "1" or "0"\)/,
+			    "result.tls_allowInsecure = (insecure == \"1\" or insecure == true or tostring(insecure or \"\"):lower() == \"true\") and \"1\" or ((insecure == \"0\" or insecure == false or tostring(insecure or \"\"):lower() == \"false\") and \"0\" or (sub_allowinsecure and \"1\" or \"0\"))")
+		}
+		print
+	}
+	' "$f" > "$tmp"
+
+	commit_if_changed "$f" "$tmp" "lua"
+}
+
+if [ "$TARGET_ROOT" = "/" ]; then
+	patch_util_xray "/usr/lib/lua/luci/passwall/util_xray.lua"
+	patch_util_hysteria2 "/usr/lib/lua/luci/passwall/util_hysteria2.lua"
+	patch_nftables "/usr/share/passwall/nftables.sh"
+	patch_iptables "/usr/share/passwall/iptables.sh"
+	patch_subscribe "/usr/share/passwall/subscribe.lua"
+elif [ -d "$TARGET_ROOT" ]; then
+	find "$TARGET_ROOT" -type f -name "util_xray.lua" 2>/dev/null | while IFS= read -r p; do patch_util_xray "$p" || exit 1; done
+	find "$TARGET_ROOT" -type f -name "util_hysteria2.lua" 2>/dev/null | while IFS= read -r p; do patch_util_hysteria2 "$p" || exit 1; done
+	find "$TARGET_ROOT" -type f -name "nftables.sh" 2>/dev/null | while IFS= read -r p; do patch_nftables "$p" || exit 1; done
+	find "$TARGET_ROOT" -type f -name "iptables.sh" 2>/dev/null | while IFS= read -r p; do patch_iptables "$p" || exit 1; done
+	find "$TARGET_ROOT" -type f -name "subscribe.lua" 2>/dev/null | while IFS= read -r p; do patch_subscribe "$p" || exit 1; done
+fi
+
+[ "$FAILED_COUNT" -eq 0 ] || exit 1
+exit 0

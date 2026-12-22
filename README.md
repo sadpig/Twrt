@@ -49,6 +49,7 @@
 | **SSH 与 `ttyd` 监听过宽** | `dropbear` 删除了 `Interface` 监听全网，`ttyd` 绑定 `0.0.0.0:7681` | 强制 `dropbear` 仅监听 `lan`，`ttyd` 仅绑定 `@lan` 接口 |
 | **Nginx 80 端口无限制** | 仅 443 配置了 `restrict_locally`，80 端口未限制 | 为 Nginx 80 端口统一加上 `restrict_locally` 内网访问限制 |
 | **DNS 重绑定与 UPnP** | 关闭了 `rebind_protection`，且默认开启无 ACL 的 UPnP | 默认开启 `rebind_protection='1'`，默认关闭 UPnP 自动映射（按需在后台开启） |
+| **PassWall 26.12 上游 DNS / Hysteria2 / 订阅缺陷** | ① `util_xray.lua` 将 3 处 Bootstrap DNS 插到 `servers[1]` 且缺 `skipFallback` 导致 DoH 被本地 DNS 抢占污染；② `PSW_OUTPUT_DNS` 漏放行 `REMOTE_DNS:53` 致 `tcp/udp` DNS 死循环打爆 `dnsmasq_default`；③ `util_hysteria2.lua` 含 `pinSHA256` 自签节点漏设 `insecure=true` 且 MTU 布尔判断误判 `"0"`；④ `subscribe.lua` 漏识别 `insecure=true/false` | 内置幂等自愈脚本 `/usr/sbin/twrt-passwall-fix` 与开机服务 `twrt-passwall-fix` (`START=90`)，在编译期 (`diy.sh`)、首次启动 (`99-twrt-security`)、每次开机及 `apply-live` 自动修补并校对语法，即使 `opkg` 升级 PassWall 也能自动防回退 |
 | **冗余服务与推广链接** | 后台常驻闲置 `haproxy`、残留 `kulicloud`、状态页底部带推广链接 | 剔除 `haproxy` / `kulicloud` / `gpsysupgrade` / `istorex`，清理状态页底部外链 |
 
 ---
