@@ -8,7 +8,7 @@
 #   ./build.sh compile              # 编译生成 R86S Twrt 固件镜像
 #   ./build.sh all                  # 一键执行 clone -> prepare -> compile
 #   ./build.sh apply-live [IP]      # 将 Twrt 完整安全加固、网卡调优与 PassWall 修复应用到在线 R86S (默认 192.168.11.1)
-#   ./build.sh fix-passwall [IP]    # 仅同步共享 PassWall 自愈修复与国内直连基线到任意在线设备 (R86S 192.168.11.1 / F50 192.168.77.1)
+#   ./build.sh fix-passwall [IP|adb] # 仅同步共享 PassWall 自愈修复与国内直连基线到任意在线设备 (R86S IP / OpenF50 adb)
 #   ./build.sh upgrade-router [IP]  # 将本地编译好的 Twrt 固件上传并保留配置刷入 R86S (192.168.11.1)
 #   ./build.sh ota [IP]             # 从 GitHub (sadpig/Twrt) 拉取最新 R86S 云端固件并刷入 (192.168.11.1)
 #====================================================================
@@ -235,9 +235,37 @@ cmd_apply_live() {
 }
 
 cmd_fix_passwall() {
-	local target_ip="${1:-192.168.11.1}"
+	local target="${1:-192.168.11.1}"
 	local target_pass="${ROUTER_PASS:-root}"
 	local shared_pw="${ROOT_DIR}/shared/passwall"
+
+	if [ "${target}" = "adb" ]; then
+		echo "==> 正在通过 ADB 向在线 OpenF50 / U30 Air / V50 推送共享 PassWall 自愈修复与国内直连基线..."
+		adb shell 'mkdir -p /usr/sbin /usr/lib/twrt /etc/init.d /etc/uci-defaults /opt/openf50/bin'
+		adb push "${shared_pw}/twrt-passwall-fix" /usr/sbin/twrt-passwall-fix
+		adb push "${shared_pw}/twrt-passwall-fix.init" /etc/init.d/twrt-passwall-fix
+		adb push "${shared_pw}/passwall-defaults.sh" /usr/lib/twrt/passwall-defaults.sh
+		[ -f "${ROOT_DIR}/openf50/openwrt/luci-overlay/etc/uci-defaults/92-openf50-passwall" ] && \
+			adb push "${ROOT_DIR}/openf50/openwrt/luci-overlay/etc/uci-defaults/92-openf50-passwall" /etc/uci-defaults/92-openf50-passwall
+		[ -f "${ROOT_DIR}/openf50/rootfs/overlay/opt/openf50/bin/openf50-update" ] && \
+			adb push "${ROOT_DIR}/openf50/rootfs/overlay/opt/openf50/bin/openf50-update" /opt/openf50/bin/openf50-update
+		adb shell '
+			chmod 755 /usr/sbin/twrt-passwall-fix /usr/lib/twrt/passwall-defaults.sh /etc/init.d/twrt-passwall-fix /etc/uci-defaults/92-openf50-passwall /opt/openf50/bin/openf50-update 2>/dev/null || true
+			pw_cfg_before=$(md5sum /etc/config/passwall 2>/dev/null | awk "{print \$1}" || true)
+			pw_fix_out=$(/usr/sbin/twrt-passwall-fix 2>&1 || true)
+			[ -n "$pw_fix_out" ] && echo "$pw_fix_out" || echo "[twrt-passwall-fix] PassWall 源码已是最新修复状态"
+			/etc/init.d/twrt-passwall-fix enable 2>/dev/null || true
+			/usr/lib/twrt/passwall-defaults.sh
+			pw_cfg_after=$(md5sum /etc/config/passwall 2>/dev/null | awk "{print \$1}" || true)
+			if { [ -n "$pw_fix_out" ] || [ "$pw_cfg_before" != "$pw_cfg_after" ]; } && [ "$(uci -q get passwall.@global[0].enabled)" = "1" ] && [ -x /etc/init.d/passwall ]; then
+				/etc/init.d/passwall restart 2>/dev/null || true
+			fi
+		'
+		echo "==> ADB 设备 PassWall 自愈修复与国内直连/海外全端口代理基线已就绪！"
+		return 0
+	fi
+
+	local target_ip="${target}"
 	echo "==> 正在向在线 OpenWrt 设备 root@${target_ip} 推送共享 PassWall 自愈修复与国内直连基线..."
 	expect -c "
 		log_user 0
@@ -361,7 +389,7 @@ case "${1:-help}" in
 	upgrade-router) cmd_upgrade_router "${2:-192.168.11.1}" "${3:-}" ;;
 	ota)            cmd_ota "${2:-192.168.11.1}" ;;
 	*)
-		echo "用法: $0 {clone|prepare|menuconfig|compile|all|apply-live [IP]|fix-passwall [IP]|upgrade-router [IP] [IMG_PATH]|ota [IP]}"
+		echo "用法: $0 {clone|prepare|menuconfig|compile|all|apply-live [IP]|fix-passwall [IP|adb]|upgrade-router [IP] [IMG_PATH]|ota [IP]}"
 		exit 1
 		;;
 esac
