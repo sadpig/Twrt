@@ -115,36 +115,43 @@ cmd_compile() {
 cmd_apply_live() {
 	local router_ip="${1:-192.168.11.1}"
 	local router_pass="${ROUTER_PASS:-root}"
-	echo "==> 正在将 Twrt 品牌与安全加固配置直接同步到在线路由器 root@${router_ip} ..."
+	local files_dir="${ROOT_DIR}/devices/common/diy/package/base-files/files"
+	echo "==> 正在将 Twrt 品牌、安全加固、网卡调优与 PassWall 自愈补丁同步到在线路由器 root@${router_ip} ..."
 	expect -c "
 		log_user 0
 		set timeout 60
+		spawn ssh -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \"root@${router_ip}\" \"mkdir -p /usr/sbin /etc/init.d /etc/hotplug.d/net\"
+		expect \"*assword:*\" { send \"${router_pass}\r\" }
+		expect eof
+
 		spawn scp -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \
-			\"${ROOT_DIR}/devices/common/diy/package/base-files/files/etc/banner\" \
+			\"${files_dir}/etc/banner\" \
 			\"root@${router_ip}:/etc/banner\"
 		expect \"*assword:*\" { send \"${router_pass}\r\" }
 		expect eof
 
 		spawn scp -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \
-			\"${ROOT_DIR}/devices/common/diy/package/base-files/files/usr/sbin/twrt-upgrade\" \
-			\"root@${router_ip}:/usr/sbin/twrt-upgrade\"
+			\"${files_dir}/usr/sbin/twrt-upgrade\" \
+			\"${files_dir}/usr/sbin/twrt-nic-tune\" \
+			\"${files_dir}/usr/sbin/twrt-passwall-fix\" \
+			\"root@${router_ip}:/usr/sbin/\"
 		expect \"*assword:*\" { send \"${router_pass}\r\" }
 		expect eof
 
 		spawn scp -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \
-			\"${ROOT_DIR}/devices/common/diy/package/base-files/files/usr/sbin/twrt-passwall-fix\" \
-			\"root@${router_ip}:/usr/sbin/twrt-passwall-fix\"
+			\"${files_dir}/etc/hotplug.d/net/50-twrt-nic-tuning\" \
+			\"root@${router_ip}:/etc/hotplug.d/net/50-twrt-nic-tuning\"
 		expect \"*assword:*\" { send \"${router_pass}\r\" }
 		expect eof
 
 		spawn scp -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \
-			\"${ROOT_DIR}/devices/common/diy/package/base-files/files/etc/init.d/twrt-passwall-fix\" \
+			\"${files_dir}/etc/init.d/twrt-passwall-fix\" \
 			\"root@${router_ip}:/etc/init.d/twrt-passwall-fix\"
 		expect \"*assword:*\" { send \"${router_pass}\r\" }
 		expect eof
 
 		spawn scp -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \
-			\"${ROOT_DIR}/devices/common/diy/package/base-files/files/etc/uci-defaults/99-twrt-security\" \
+			\"${files_dir}/etc/uci-defaults/99-twrt-security\" \
 			\"root@${router_ip}:/tmp/99-twrt-security\"
 		expect \"*assword:*\" { send \"${router_pass}\r\" }
 		expect eof
@@ -152,11 +159,13 @@ cmd_apply_live() {
 	expect -c "
 		set timeout 120
 		spawn ssh -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \"root@${router_ip}\" {
-			chmod +x /usr/sbin/twrt-upgrade /usr/sbin/twrt-passwall-fix /etc/init.d/twrt-passwall-fix
+			chmod +x /usr/sbin/twrt-upgrade /usr/sbin/twrt-nic-tune /usr/sbin/twrt-passwall-fix /etc/hotplug.d/net/50-twrt-nic-tuning /etc/init.d/twrt-passwall-fix
+			pw_cfg_before=\$(md5sum /etc/config/passwall 2>/dev/null | awk '{print \$1}' || true)
 			pw_fix_out=\$(/usr/sbin/twrt-passwall-fix 2>&1 || true)
 			[ -n \"\$pw_fix_out\" ] && echo \"\$pw_fix_out\"
 			sh /tmp/99-twrt-security
 			rm -f /tmp/99-twrt-security
+			pw_cfg_after=\$(md5sum /etc/config/passwall 2>/dev/null | awk '{print \$1}' || true)
 			sed -i \"s/Kwrt/Twrt/g; s/kwrt/twrt/g; s/Kiddin\x27/Twrt/g\" /etc/openwrt_release /etc/os-release /usr/lib/os-release /etc/device_info /etc/banner 2>/dev/null || true
 			sed -i \"s/menuentry \\\"Kwrt/menuentry \\\"Twrt/g\" /boot/grub/grub.cfg 2>/dev/null || true
 			sed -i \"/openwrt\\.ai/d; /kiddin9\\/Kwrt/d; /t\\.me\\/opkwrt/d\" /www/luci-static/resources/view/status/include/10_system.js 2>/dev/null || true
@@ -186,13 +195,6 @@ cmd_apply_live() {
 				opkg install smartdns 2>/dev/null || true
 			fi
 
-			# 修正 package-manager.js 优先取最高版本并跳过 hold 锁定包
-			sed -i \
-				-e \"s/if (!isPkgInstalled(inst) || pkg\\.name\\.includes('busybox')/if (!isPkgInstalled(inst) || inst.hold || pkg.name.includes('busybox') || pkg.name.includes('my-default-settings')/\" \
-				-e \"s/else if (isPkgInstalled(inst) && compareVersion(pkg\\.version, inst\\.version) > 0)/else if (isPkgInstalled(inst) \\&\\& !inst.hold \\&\\& compareVersion(pkg.version, inst.version) > 0)/\" \
-				-e \"s/dest\\.pkgs\\[pkg\\.name\\] = dest\\.pkgs\\[pkg\\.name\\] ? dest\\.pkgs\\[pkg\\.name\\] : pkg;/dest.pkgs[pkg.name] = (dest.pkgs[pkg.name] \\&\\& compareVersion(dest.pkgs[pkg.name].version, pkg.version) >= 0) ? dest.pkgs[pkg.name] : pkg;/\" \
-				/www/luci-static/resources/view/package-manager.js 2>/dev/null || true
-
 			/etc/init.d/sysctl restart 2>/dev/null || true
 			/etc/init.d/zram start 2>/dev/null || true
 			/etc/init.d/system reload 2>/dev/null || true
@@ -201,7 +203,7 @@ cmd_apply_live() {
 			/etc/init.d/nginx reload 2>/dev/null || true
 			/etc/init.d/dnsmasq reload 2>/dev/null || true
 			/etc/init.d/firewall reload 2>/dev/null || true
-			if [ -n \"\$pw_fix_out\" ] && [ \"\$(uci -q get passwall.@global[0].enabled)\" = \"1\" ] && [ -x /etc/init.d/passwall ]; then
+			if { [ -n \"\$pw_fix_out\" ] || [ \"\$pw_cfg_before\" != \"\$pw_cfg_after\" ]; } && [ \"\$(uci -q get passwall.@global[0].enabled)\" = \"1\" ] && [ -x /etc/init.d/passwall ]; then
 				/etc/init.d/passwall restart 2>/dev/null || true
 			fi
 			rm -rf /tmp/luci-*
@@ -209,7 +211,7 @@ cmd_apply_live() {
 		expect \"*assword:*\" { send \"${router_pass}\r\" }
 		expect eof
 	"
-	echo "==> 在线路由器 ${router_ip} 已成功升级为 Twrt 并完成安全加固！"
+	echo "==> 在线路由器 ${router_ip} 已成功同步为最新 Twrt 状态！"
 }
 
 cmd_upgrade_router() {

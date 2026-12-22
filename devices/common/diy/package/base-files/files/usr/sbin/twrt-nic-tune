@@ -1,0 +1,117 @@
+#!/bin/sh
+#====================================================================
+# R86S (N5105 4C + 双10G mlx4 + 双2.5G igc + 1G igb) 网卡与 CPU 调优脚本
+# 功能:
+#   - 关闭 Intel 网卡 PCIe ASPM L0s/L1、EEE 与 WoL（根治 igb 闪断及降速 100M）
+#   - 全网口开启 Linux 6.12 rx-udp-gro-forwarding 转发加速
+#   - 扩容 RX/TX Ring Buffer 至 4096，txqueuelen 设为 4096(10G) / 2048(2.5G/1G)
+#   - igc/igb 中断聚合调至 16us，多队列网卡刷新 mq + fq (BBR 原生 Pacing)
+#   - 关闭冗余软件 RPS，1:1 绑定多队列 MSI-X IRQ 与 TX XPS 至 CPU 0-3
+#   - CPU Intel HWP 设为 balance_power（待机降温同时保留 2.9GHz 突发睿频）
+#====================================================================
+
+tune_iface() {
+	local dev="$1"
+	[ -d "/sys/class/net/$dev/device" ] || return 0
+	if command -v ethtool >/dev/null 2>&1; then
+		local drv
+		drv="$(ethtool -i "$dev" 2>/dev/null | awk '/^driver:/ {print $2}')"
+		ethtool -K "$dev" rx-udp-gro-forwarding on 2>/dev/null || true
+		case "$drv" in
+			igc)
+				for aspm in l0s_aspm l1_aspm l1_1_aspm l1_2_aspm; do
+					[ -w "/sys/class/net/$dev/device/link/$aspm" ] && echo 0 > "/sys/class/net/$dev/device/link/$aspm" 2>/dev/null || true
+				done
+				ethtool --set-eee "$dev" eee off 2>/dev/null || true
+				ethtool -s "$dev" wol d 2>/dev/null || true
+				ethtool -G "$dev" rx 4096 tx 4096 2>/dev/null || true
+				ethtool -C "$dev" rx-usecs 16 2>/dev/null || true
+				ip link set dev "$dev" txqueuelen 2048 2>/dev/null || true
+				;;
+			igb)
+				for aspm in l0s_aspm l1_aspm l1_1_aspm l1_2_aspm; do
+					[ -w "/sys/class/net/$dev/device/link/$aspm" ] && echo 0 > "/sys/class/net/$dev/device/link/$aspm" 2>/dev/null || true
+				done
+				ethtool --set-eee "$dev" eee off 2>/dev/null || true
+				ethtool -s "$dev" wol d 2>/dev/null || true
+				ethtool -G "$dev" rx 4096 tx 4096 2>/dev/null || true
+				ethtool -C "$dev" rx-usecs 16 tx-usecs 16 2>/dev/null || true
+				ip link set dev "$dev" txqueuelen 2048 2>/dev/null || true
+				;;
+			mlx4_en|mlx4_core|mlx5_core|ixgbe)
+				ethtool -G "$dev" rx 4096 tx 4096 2>/dev/null || true
+				ip link set dev "$dev" txqueuelen 4096 2>/dev/null || true
+				;;
+		esac
+	fi
+
+	if command -v tc >/dev/null 2>&1; then
+		tc qdisc replace dev "$dev" root mq 2>/dev/null || true
+	fi
+
+	for f in /sys/class/net/"$dev"/queues/rx-*/rps_cpus /sys/class/net/"$dev"/queues/rx-*/rps_flow_cnt; do
+		[ -f "$f" ] && echo 0 > "$f" 2>/dev/null || true
+	done
+
+	local txq_cnt=0
+	for f in /sys/class/net/"$dev"/queues/tx-*/xps_cpus; do
+		[ -f "$f" ] && txq_cnt=$((txq_cnt + 1))
+	done
+	local qidx=0 mask
+	for f in /sys/class/net/"$dev"/queues/tx-*/xps_cpus; do
+		[ -f "$f" ] || continue
+		if [ "$txq_cnt" -eq 2 ]; then
+			[ "$qidx" -eq 0 ] && mask=5 || mask=a
+		else
+			case "$qidx" in
+				0) mask=1 ;;
+				1) mask=2 ;;
+				2) mask=4 ;;
+				3) mask=8 ;;
+				*) mask=f ;;
+			esac
+		fi
+		echo "$mask" > "$f" 2>/dev/null || true
+		qidx=$((qidx + 1))
+	done
+}
+
+pin_irqs() {
+	local ncpu irq name cpu
+	ncpu="$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)"
+	[ "$ncpu" -ge 4 ] || return 0
+	awk '/(eth[0-9]+-(TxRx|rx|tx)-[0-9]+|mlx4-[1-4]@)/ {
+		irq=$1; sub(/:$/, "", irq);
+		print irq, $NF;
+	}' /proc/interrupts 2>/dev/null | while read -r irq name; do
+		cpu=""
+		case "$name" in
+			*-TxRx-0|mlx4-1@*|*-rx-0) cpu=0 ;;
+			*-TxRx-1|mlx4-2@*|*-rx-1) cpu=1 ;;
+			*-TxRx-2|mlx4-3@*|*-tx-0) cpu=2 ;;
+			*-TxRx-3|mlx4-4@*|*-tx-1) cpu=3 ;;
+		esac
+		[ -n "$cpu" ] && [ -w "/proc/irq/$irq/smp_affinity_list" ] && echo "$cpu" > "/proc/irq/$irq/smp_affinity_list" 2>/dev/null || true
+	done
+}
+
+tune_cpu_epp() {
+	for f in /sys/devices/system/cpu/cpu[0-9]*/cpufreq/energy_performance_preference; do
+		[ -w "$f" ] && echo balance_power > "$f" 2>/dev/null || true
+	done
+}
+
+modprobe sch_fq 2>/dev/null || true
+sysctl -w net.core.default_qdisc=fq >/dev/null 2>&1 || true
+sysctl -w net.core.rps_sock_flow_entries=0 >/dev/null 2>&1 || true
+
+if [ -n "${1:-}" ]; then
+	tune_iface "$1"
+else
+	for d in /sys/class/net/eth*; do
+		[ -e "$d" ] && tune_iface "$(basename "$d")"
+	done
+fi
+pin_irqs
+tune_cpu_epp
+exit 0

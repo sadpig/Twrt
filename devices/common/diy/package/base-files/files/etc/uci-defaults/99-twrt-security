@@ -123,134 +123,8 @@ if [ -f /etc/config/opkg ]; then
 fi
 opkg flag hold base-files my-default-settings firewall4 2>/dev/null || true
 
-# 13. R86S 网卡持久化低延迟调优（关 PCIe ASPM/EEE/WoL、开 UDP GRO 转发、中断聚合 16us、Ring 4096 + txqueuelen 扩容、BBR+FQ 原生 Pacing、1:1 IRQ-XPS 绑核与 CPU HWP 温控平衡）
-cat > /usr/sbin/twrt-nic-tune << 'EOF'
-#!/bin/sh
-# R86S (N5105 4C + 双10G mlx4 + 双2.5G igc + 1G igb) 网卡低延迟、PCIe ASPM、UDP GRO、FQ Pacing、多核 IRQ/XPS 与温控调优
-tune_iface() {
-	local dev="$1"
-	[ -d "/sys/class/net/$dev/device" ] || return 0
-	if command -v ethtool >/dev/null 2>&1; then
-		local drv
-		drv="$(ethtool -i "$dev" 2>/dev/null | awk '/^driver:/ {print $2}')"
-		# 开启 Linux 6.12 UDP GRO 转发加速 (提升 QUIC/HTTP3/WireGuard/TPROXY UDP 转发吞吐)
-		ethtool -K "$dev" rx-udp-gro-forwarding on 2>/dev/null || true
-		case "$drv" in
-			igc)
-				for aspm in l0s_aspm l1_aspm l1_1_aspm l1_2_aspm; do
-					[ -w "/sys/class/net/$dev/device/link/$aspm" ] && echo 0 > "/sys/class/net/$dev/device/link/$aspm" 2>/dev/null || true
-				done
-				ethtool --set-eee "$dev" eee off 2>/dev/null || true
-				ethtool -s "$dev" wol d 2>/dev/null || true
-				ethtool -G "$dev" rx 4096 tx 4096 2>/dev/null || true
-				ethtool -C "$dev" rx-usecs 16 2>/dev/null || true
-				ip link set dev "$dev" txqueuelen 2048 2>/dev/null || true
-				;;
-			igb)
-				# 关闭 Intel I211 PCIe ASPM L0s/L1，根治 "exceed max 2 second" 闪断及降速 100Mbps
-				for aspm in l0s_aspm l1_aspm l1_1_aspm l1_2_aspm; do
-					[ -w "/sys/class/net/$dev/device/link/$aspm" ] && echo 0 > "/sys/class/net/$dev/device/link/$aspm" 2>/dev/null || true
-				done
-				ethtool --set-eee "$dev" eee off 2>/dev/null || true
-				ethtool -s "$dev" wol d 2>/dev/null || true
-				ethtool -G "$dev" rx 4096 tx 4096 2>/dev/null || true
-				ethtool -C "$dev" rx-usecs 16 tx-usecs 16 2>/dev/null || true
-				ip link set dev "$dev" txqueuelen 2048 2>/dev/null || true
-				;;
-			mlx4_en|mlx4_core|mlx5_core|ixgbe)
-				ethtool -G "$dev" rx 4096 tx 4096 2>/dev/null || true
-				ip link set dev "$dev" txqueuelen 4096 2>/dev/null || true
-				;;
-		esac
-	fi
-
-	# 多队列网卡刷新为当前 default_qdisc (优先 fq 配合 BBR 原生 Pacing)
-	if command -v tc >/dev/null 2>&1; then
-		tc qdisc replace dev "$dev" root mq 2>/dev/null || true
-	fi
-
-	for f in /sys/class/net/"$dev"/queues/rx-*/rps_cpus /sys/class/net/"$dev"/queues/rx-*/rps_flow_cnt; do
-		[ -f "$f" ] && echo 0 > "$f" 2>/dev/null || true
-	done
-
-	local txq_cnt=0
-	for f in /sys/class/net/"$dev"/queues/tx-*/xps_cpus; do
-		[ -f "$f" ] && txq_cnt=$((txq_cnt + 1))
-	done
-	local qidx=0 mask
-	for f in /sys/class/net/"$dev"/queues/tx-*/xps_cpus; do
-		[ -f "$f" ] || continue
-		if [ "$txq_cnt" -eq 2 ]; then
-			[ "$qidx" -eq 0 ] && mask=5 || mask=a
-		else
-			case "$qidx" in
-				0) mask=1 ;;
-				1) mask=2 ;;
-				2) mask=4 ;;
-				3) mask=8 ;;
-				*) mask=f ;;
-			esac
-		fi
-		echo "$mask" > "$f" 2>/dev/null || true
-		qidx=$((qidx + 1))
-	done
-}
-
-# 将多队列网卡 MSI-X 中断 1:1 绑定至对应 XPS CPU 核心，消除跨核缓存抖动
-pin_irqs() {
-	local ncpu irq name cpu
-	ncpu="$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)"
-	[ "$ncpu" -ge 4 ] || return 0
-	awk '/(eth[0-9]+-(TxRx|rx|tx)-[0-9]+|mlx4-[1-4]@)/ {
-		irq=$1; sub(/:$/, "", irq);
-		print irq, $NF;
-	}' /proc/interrupts 2>/dev/null | while read -r irq name; do
-		cpu=""
-		case "$name" in
-			*-TxRx-0|mlx4-1@*|*-rx-0) cpu=0 ;;
-			*-TxRx-1|mlx4-2@*|*-rx-1) cpu=1 ;;
-			*-TxRx-2|mlx4-3@*|*-tx-0) cpu=2 ;;
-			*-TxRx-3|mlx4-4@*|*-tx-1) cpu=3 ;;
-		esac
-		[ -n "$cpu" ] && [ -w "/proc/irq/$irq/smp_affinity_list" ] && echo "$cpu" > "/proc/irq/$irq/smp_affinity_list" 2>/dev/null || true
-	done
-}
-
-# Intel HWP 能效温控平衡：低载降温同时保持突发 2.9GHz 睿频
-tune_cpu_epp() {
-	for f in /sys/devices/system/cpu/cpu[0-9]*/cpufreq/energy_performance_preference; do
-		[ -w "$f" ] && echo balance_power > "$f" 2>/dev/null || true
-	done
-}
-
-modprobe sch_fq 2>/dev/null || true
-sysctl -w net.core.default_qdisc=fq >/dev/null 2>&1 || true
-sysctl -w net.core.rps_sock_flow_entries=0 >/dev/null 2>&1 || true
-
-if [ -n "${1:-}" ]; then
-	tune_iface "$1"
-else
-	for d in /sys/class/net/eth*; do
-		[ -e "$d" ] && tune_iface "$(basename "$d")"
-	done
-fi
-pin_irqs
-tune_cpu_epp
-exit 0
-EOF
-chmod 755 /usr/sbin/twrt-nic-tune
-
-mkdir -p /etc/hotplug.d/net
-cat > /etc/hotplug.d/net/50-twrt-nic-tuning << 'EOF'
-#!/bin/sh
-[ "$ACTION" = "add" ] || [ "$ACTION" = "move" ] || exit 0
-case "$INTERFACE" in
-	eth[0-9]*)
-		[ -x /usr/sbin/twrt-nic-tune ] && /usr/sbin/twrt-nic-tune "$INTERFACE"
-		;;
-esac
-EOF
-chmod 755 /etc/hotplug.d/net/50-twrt-nic-tuning
+# 13. R86S 网卡持久化低延迟调优（由独立脚本 /usr/sbin/twrt-nic-tune 与 /etc/hotplug.d/net/50-twrt-nic-tuning 统一执行）
+chmod 755 /usr/sbin/twrt-nic-tune /etc/hotplug.d/net/50-twrt-nic-tuning 2>/dev/null || true
 
 if [ -f /etc/init.d/autocore ]; then
 	cat > /etc/init.d/autocore << 'EOF'
@@ -277,7 +151,7 @@ start() {
 EOF
 	chmod 755 /etc/init.d/autocore
 fi
-/usr/sbin/twrt-nic-tune 2>/dev/null || true
+[ -x /usr/sbin/twrt-nic-tune ] && /usr/sbin/twrt-nic-tune 2>/dev/null || true
 
 # 若本机无无线硬件，停用冗余 wpad/wifihistory；同时停用定时 drop_caches 的 ram_release
 if [ ! -d /sys/class/ieee80211 ] || [ -z "$(ls -A /sys/class/ieee80211 2>/dev/null)" ]; then
@@ -388,12 +262,40 @@ if [ -f /www/luci-static/resources/view/package-manager.js ]; then
 		/www/luci-static/resources/view/package-manager.js 2>/dev/null || true
 fi
 
-# 17. 修复 PassWall 26.12 多项上游 Bug（Xray 3 处 Bootstrap DNS 抢占污染、nftables/iptables PSW_OUTPUT_DNS 自环、Hysteria2 pinSHA256/MTU、subscribe 布尔参数）并启用开机自愈
+# 17. 修复 PassWall 26.12 上游缺陷并固化国内直连 / 海外全端口代理 + 加密 DoH + 每日规则自动更新基线
 if [ -x /usr/sbin/twrt-passwall-fix ]; then
 	/usr/sbin/twrt-passwall-fix >/dev/null 2>&1 || true
 fi
 if [ -x /etc/init.d/twrt-passwall-fix ]; then
 	/etc/init.d/twrt-passwall-fix enable 2>/dev/null || true
+fi
+if [ -f /etc/config/passwall ]; then
+	# 保留用户当前的开关、节点与订阅，仅收口分流与安全基线：国内 IP/网站 100% 直连，海外全端口走代理
+	uci -q set passwall.@global[0].chn_list='direct'
+	uci -q set passwall.@global[0].tcp_proxy_mode='proxy'
+	uci -q set passwall.@global[0].udp_proxy_mode='proxy'
+	uci -q set passwall.@global[0].use_direct_list='1'
+	uci -q set passwall.@global[0].use_proxy_list='1'
+	uci -q set passwall.@global[0].use_gfw_list='0'
+	uci -q set passwall.@global[0].chinadns_ng_default_tag='none'
+	uci -q set passwall.@global[0].filter_proxy_ipv6='1'
+	if [ -z "$(uci -q get passwall.@global[0].dns_mode)" ]; then
+		uci -q set passwall.@global[0].dns_mode='sing-box'
+		uci -q set passwall.@global[0].v2ray_dns_mode='doh'
+		uci -q set passwall.@global[0].remote_dns_doh='https://1.1.1.1/dns-query'
+	fi
+	uci -q set passwall.@global_forwarding[0].tcp_redir_ports='1:65535'
+	uci -q set passwall.@global_forwarding[0].udp_redir_ports='1:65535'
+	uci -q set passwall.@global_forwarding[0].ipv6_tproxy='0'
+	uci -q set passwall.@global_forwarding[0].ipv6_leak_guard='1'
+	uci -q set passwall.@global_forwarding[0].webrtc_leak_guard='1'
+	uci -q set passwall.@global_forwarding[0].udp_proxy_drop_ports='443'
+	uci -q set passwall.@global_rules[0].chnlist_update='1'
+	uci -q set passwall.@global_rules[0].chnroute_update='1'
+	uci -q set passwall.@global_rules[0].chnroute6_update='1'
+	uci -q set passwall.@global_rules[0].gfwlist_update='1'
+	uci -q set passwall.@global_rules[0].update_week_mode='7'
+	uci -q set passwall.@global_rules[0].update_time_mode='04:30'
 fi
 
 uci -q commit

@@ -1,0 +1,8 @@
+#!/bin/sh
+# 网卡热插拔/重命名时自动触发 Twrt R86S 网卡调优
+[ "$ACTION" = "add" ] || [ "$ACTION" = "move" ] || exit 0
+case "$INTERFACE" in
+	eth[0-9]*)
+		[ -x /usr/sbin/twrt-nic-tune ] && /usr/sbin/twrt-nic-tune "$INTERFACE"
+		;;
+esac

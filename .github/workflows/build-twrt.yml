@@ -25,6 +25,10 @@ permissions:
   contents: write
   actions: write
 
+concurrency:
+  group: build-twrt-${{ inputs.target || 'x86_64' }}
+  cancel-in-progress: true
+
 env:
   TZ: Asia/Shanghai
 
@@ -116,7 +120,8 @@ jobs:
           ### Twrt ${{ env.TAG_VERSION }} (${{ env.TARGET }})
           - **编译时间**：${{ env.BUILD_DATE }} (CST)
           - **上游基线**：OpenWrt \`openwrt-25.12\` (Linux 6.12 LTS)
-          - **默认管理地址**：\`192.168.11.1\`（用户名 \`root\`，默认密码 \`root\`）
+          - **默认管理地址**：\`192.168.11.1/24\`（用户名 \`root\`，默认密码 \`root\`）
+          - **内置工具与自愈**：\`twrt-upgrade\`（云端 OTA 升级）、\`twrt-nic-tune\`（R86S 网卡/BBR+FQ/IRQ 调优）、\`twrt-passwall-fix\`（PassWall 上游 DNS/防火墙/Hysteria2/订阅缺陷开机自愈 + 国内直连/海外全端口代理基线）
           - **在线升级命令**：在路由器终端执行 \`twrt-upgrade\` 或在本地执行 \`./build.sh ota 192.168.11.1\`
           EOF
 
