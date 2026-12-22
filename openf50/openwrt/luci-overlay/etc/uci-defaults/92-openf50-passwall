@@ -1,0 +1,11 @@
+#!/bin/sh
+# OpenF50 PassWall 自愈与分流基线（复用 Twrt Monorepo 根目录 shared/passwall/ 共享层）
+# 每次首次启动及 openf50-update 升级后自动执行：
+#   1. 修补 PassWall 26.12 上游 DNS / 防火墙 / Hysteria2 / 订阅缺陷
+#   2. 启用开机服务 S90twrt-passwall-fix（早于 PassWall S99，防 apk 升级回退）
+#   3. 收口国内直连 / 海外全端口代理 / 加密 DoH / 每日规则自动更新基线（保留用户开关、节点与订阅）
+
+[ -x /usr/sbin/twrt-passwall-fix ] && /usr/sbin/twrt-passwall-fix >/dev/null 2>&1 || true
+[ -x /etc/init.d/twrt-passwall-fix ] && /etc/init.d/twrt-passwall-fix enable 2>/dev/null || true
+[ -x /usr/lib/twrt/passwall-defaults.sh ] && /usr/lib/twrt/passwall-defaults.sh >/dev/null 2>&1 || true
+exit 0
