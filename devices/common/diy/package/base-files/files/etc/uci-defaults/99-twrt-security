@@ -388,6 +388,14 @@ if [ -f /www/luci-static/resources/view/package-manager.js ]; then
 		/www/luci-static/resources/view/package-manager.js 2>/dev/null || true
 fi
 
+# 17. 修复 PassWall 26.12 util_xray.lua 将 dns-in-bootstrap (本地宽带DNS) 插到 dns.servers[1] 覆盖全局远程 DoH 的上游 Bug
+if [ -f /usr/lib/lua/luci/passwall/util_xray.lua ] && grep -q "table.insert(dns.servers, 1, new_dns_server)" /usr/lib/lua/luci/passwall/util_xray.lua 2>/dev/null; then
+	sed -i \
+		-e 's/new_dns_server\.finalQuery = true/new_dns_server.finalQuery = true\n\t\t\tnew_dns_server.skipFallback = true/' \
+		-e 's/table\.insert(dns\.servers, 1, new_dns_server)/table.insert(dns.servers, 2, new_dns_server)/' \
+		/usr/lib/lua/luci/passwall/util_xray.lua 2>/dev/null || true
+fi
+
 uci -q commit
 rm -rf /tmp/luci-*
 exit 0
