@@ -2,14 +2,15 @@
 #====================================================================
 # Twrt 固件构建与管理脚本 (基于上游 OpenWrt 25.12 + Kwrt 核心特性)
 # 用法:
-#   ./build.sh clone       # 拉取上游 OpenWrt 源码 (openwrt-25.12)
-#   ./build.sh prepare     # 注入 Twrt 配置、Feeds、补丁并执行 make defconfig
-#   ./build.sh menuconfig  # 打开交互式配置菜单
-#   ./build.sh compile        # 编译生成 Twrt 固件镜像
-#   ./build.sh all            # 一键执行 clone -> prepare -> compile
-#   ./build.sh apply-live     # 将 Twrt 品牌标识与安全加固直接应用到在线 R86S (192.168.11.1)
-#   ./build.sh upgrade-router # 将本地编译好的 Twrt 固件上传并保留配置刷入 R86S (192.168.11.1)
-#   ./build.sh ota            # 从 GitHub (sadpig/Twrt) 拉取最新云端编译固件并刷入 R86S (192.168.11.1)
+#   ./build.sh clone                # 拉取上游 OpenWrt 源码 (openwrt-25.12)
+#   ./build.sh prepare              # 注入 Twrt 配置、共享 PassWall 修复层、Feeds 与补丁
+#   ./build.sh menuconfig           # 打开交互式配置菜单
+#   ./build.sh compile              # 编译生成 R86S Twrt 固件镜像
+#   ./build.sh all                  # 一键执行 clone -> prepare -> compile
+#   ./build.sh apply-live [IP]      # 将 Twrt 完整安全加固、网卡调优与 PassWall 修复应用到在线 R86S (默认 192.168.11.1)
+#   ./build.sh fix-passwall [IP]    # 仅同步共享 PassWall 自愈修复与国内直连基线到任意在线设备 (R86S 192.168.11.1 / F50 192.168.77.1)
+#   ./build.sh upgrade-router [IP]  # 将本地编译好的 Twrt 固件上传并保留配置刷入 R86S (192.168.11.1)
+#   ./build.sh ota [IP]             # 从 GitHub (sadpig/Twrt) 拉取最新 R86S 云端固件并刷入 (192.168.11.1)
 #====================================================================
 set -euo pipefail
 
@@ -69,10 +70,22 @@ cmd_prepare() {
 		cmd_clone
 	fi
 
-	echo "==> [2/3] 正在注入 Twrt (${TARGET}) 定制配置、Feeds 与补丁..."
+	echo "==> [2/3] 正在注入 Twrt (${TARGET}) 定制配置、共享 PassWall 修复层、Feeds 与补丁..."
 	cp -rf "${ROOT_DIR}/devices/common/." "${OPENWRT_DIR}/"
 	cp -rf "${ROOT_DIR}/devices/${TARGET}/." "${OPENWRT_DIR}/"
 	cp -rf "${ROOT_DIR}/devices" "${OPENWRT_DIR}/"
+
+	# 注入 shared/passwall 共享层到 OpenWrt diy 目录（与 OpenF50 共享唯一真相源）
+	mkdir -p "${OPENWRT_DIR}/diy/package/base-files/files/usr/sbin" \
+		"${OPENWRT_DIR}/diy/package/base-files/files/etc/init.d" \
+		"${OPENWRT_DIR}/diy/package/base-files/files/usr/lib/twrt"
+	cp -f "${ROOT_DIR}/shared/passwall/twrt-passwall-fix" "${OPENWRT_DIR}/diy/package/base-files/files/usr/sbin/twrt-passwall-fix"
+	cp -f "${ROOT_DIR}/shared/passwall/twrt-passwall-fix.init" "${OPENWRT_DIR}/diy/package/base-files/files/etc/init.d/twrt-passwall-fix"
+	cp -f "${ROOT_DIR}/shared/passwall/passwall-defaults.sh" "${OPENWRT_DIR}/diy/package/base-files/files/usr/lib/twrt/passwall-defaults.sh"
+	chmod +x \
+		"${OPENWRT_DIR}/diy/package/base-files/files/usr/sbin/twrt-passwall-fix" \
+		"${OPENWRT_DIR}/diy/package/base-files/files/etc/init.d/twrt-passwall-fix" \
+		"${OPENWRT_DIR}/diy/package/base-files/files/usr/lib/twrt/passwall-defaults.sh"
 
 	cd "${OPENWRT_DIR}"
 	chmod +x "devices/common/${DIY_SH}"
@@ -116,11 +129,12 @@ cmd_apply_live() {
 	local router_ip="${1:-192.168.11.1}"
 	local router_pass="${ROUTER_PASS:-root}"
 	local files_dir="${ROOT_DIR}/devices/common/diy/package/base-files/files"
-	echo "==> 正在将 Twrt 品牌、安全加固、网卡调优与 PassWall 自愈补丁同步到在线路由器 root@${router_ip} ..."
+	local shared_pw="${ROOT_DIR}/shared/passwall"
+	echo "==> 正在将 Twrt 品牌、安全加固、网卡调优与共享 PassWall 自愈补丁同步到在线路由器 root@${router_ip} ..."
 	expect -c "
 		log_user 0
 		set timeout 60
-		spawn ssh -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \"root@${router_ip}\" \"mkdir -p /usr/sbin /etc/init.d /etc/hotplug.d/net\"
+		spawn ssh -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \"root@${router_ip}\" \"mkdir -p /usr/sbin /usr/lib/twrt /etc/init.d /etc/hotplug.d/net\"
 		expect \"*assword:*\" { send \"${router_pass}\r\" }
 		expect eof
 
@@ -133,8 +147,14 @@ cmd_apply_live() {
 		spawn scp -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \
 			\"${files_dir}/usr/sbin/twrt-upgrade\" \
 			\"${files_dir}/usr/sbin/twrt-nic-tune\" \
-			\"${files_dir}/usr/sbin/twrt-passwall-fix\" \
+			\"${shared_pw}/twrt-passwall-fix\" \
 			\"root@${router_ip}:/usr/sbin/\"
+		expect \"*assword:*\" { send \"${router_pass}\r\" }
+		expect eof
+
+		spawn scp -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \
+			\"${shared_pw}/passwall-defaults.sh\" \
+			\"root@${router_ip}:/usr/lib/twrt/passwall-defaults.sh\"
 		expect \"*assword:*\" { send \"${router_pass}\r\" }
 		expect eof
 
@@ -145,7 +165,7 @@ cmd_apply_live() {
 		expect eof
 
 		spawn scp -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \
-			\"${files_dir}/etc/init.d/twrt-passwall-fix\" \
+			\"${shared_pw}/twrt-passwall-fix.init\" \
 			\"root@${router_ip}:/etc/init.d/twrt-passwall-fix\"
 		expect \"*assword:*\" { send \"${router_pass}\r\" }
 		expect eof
@@ -159,7 +179,7 @@ cmd_apply_live() {
 	expect -c "
 		set timeout 120
 		spawn ssh -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \"root@${router_ip}\" {
-			chmod +x /usr/sbin/twrt-upgrade /usr/sbin/twrt-nic-tune /usr/sbin/twrt-passwall-fix /etc/hotplug.d/net/50-twrt-nic-tuning /etc/init.d/twrt-passwall-fix
+			chmod +x /usr/sbin/twrt-upgrade /usr/sbin/twrt-nic-tune /usr/sbin/twrt-passwall-fix /usr/lib/twrt/passwall-defaults.sh /etc/hotplug.d/net/50-twrt-nic-tuning /etc/init.d/twrt-passwall-fix
 			pw_cfg_before=\$(md5sum /etc/config/passwall 2>/dev/null | awk '{print \$1}' || true)
 			pw_fix_out=\$(/usr/sbin/twrt-passwall-fix 2>&1 || true)
 			[ -n \"\$pw_fix_out\" ] && echo \"\$pw_fix_out\"
@@ -214,6 +234,66 @@ cmd_apply_live() {
 	echo "==> 在线路由器 ${router_ip} 已成功同步为最新 Twrt 状态！"
 }
 
+cmd_fix_passwall() {
+	local target_ip="${1:-192.168.11.1}"
+	local target_pass="${ROUTER_PASS:-root}"
+	local shared_pw="${ROOT_DIR}/shared/passwall"
+	echo "==> 正在向在线 OpenWrt 设备 root@${target_ip} 推送共享 PassWall 自愈修复与国内直连基线..."
+	expect -c "
+		log_user 0
+		set timeout 45
+		spawn ssh -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \"root@${target_ip}\" \"mkdir -p /usr/sbin /usr/lib/twrt /etc/init.d\"
+		expect {
+			\"*assword:*\" { send \"${target_pass}\r\"; exp_continue }
+			eof
+		}
+
+		spawn scp -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \
+			\"${shared_pw}/twrt-passwall-fix\" \"root@${target_ip}:/usr/sbin/twrt-passwall-fix\"
+		expect {
+			\"*assword:*\" { send \"${target_pass}\r\"; exp_continue }
+			eof
+		}
+
+		spawn scp -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \
+			\"${shared_pw}/twrt-passwall-fix.init\" \"root@${target_ip}:/etc/init.d/twrt-passwall-fix\"
+		expect {
+			\"*assword:*\" { send \"${target_pass}\r\"; exp_continue }
+			eof
+		}
+
+		spawn scp -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \
+			\"${shared_pw}/passwall-defaults.sh\" \"root@${target_ip}:/usr/lib/twrt/passwall-defaults.sh\"
+		expect {
+			\"*assword:*\" { send \"${target_pass}\r\"; exp_continue }
+			eof
+		}
+	"
+	expect -c "
+		set timeout 60
+		spawn ssh -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \"root@${target_ip}\" {
+			chmod +x /usr/sbin/twrt-passwall-fix /usr/lib/twrt/passwall-defaults.sh /etc/init.d/twrt-passwall-fix
+			pw_cfg_before=\$(md5sum /etc/config/passwall 2>/dev/null | awk '{print \$1}' || true)
+			pw_fix_out=\$(/usr/sbin/twrt-passwall-fix 2>&1 || true)
+			[ -n \"\$pw_fix_out\" ] && echo \"\$pw_fix_out\" || echo \"[twrt-passwall-fix] PassWall 源码已是最新修复状态\"
+			/etc/init.d/twrt-passwall-fix enable 2>/dev/null || true
+			/usr/lib/twrt/passwall-defaults.sh
+			pw_cfg_after=\$(md5sum /etc/config/passwall 2>/dev/null | awk '{print \$1}' || true)
+			for p in /usr/sbin/twrt-passwall-fix /usr/lib/twrt/passwall-defaults.sh /etc/init.d/twrt-passwall-fix; do
+				grep -qxF \"\$p\" /etc/sysupgrade.conf 2>/dev/null || echo \"\$p\" >> /etc/sysupgrade.conf
+			done
+			if { [ -n \"\$pw_fix_out\" ] || [ \"\$pw_cfg_before\" != \"\$pw_cfg_after\" ]; } && [ \"\$(uci -q get passwall.@global[0].enabled)\" = \"1\" ] && [ -x /etc/init.d/passwall ]; then
+				/etc/init.d/passwall restart 2>/dev/null || true
+			fi
+		}
+		expect {
+			\"*assword:*\" { send \"${target_pass}\r\"; exp_continue }
+			eof
+		}
+	"
+	echo "==> 设备 ${target_ip} 的 PassWall 自愈修复与国内直连/海外全端口代理基线已就绪！"
+}
+
 cmd_upgrade_router() {
 	local router_ip="${1:-192.168.11.1}"
 	local img_file="${2:-}"
@@ -255,10 +335,17 @@ cmd_upgrade_router() {
 
 cmd_ota() {
 	local router_ip="${1:-192.168.11.1}"
-	echo "==> 正在从 GitHub (sadpig/Twrt) 获取最新 Release 固件..."
+	echo "==> 正在从 GitHub (sadpig/Twrt) 获取最新 R86S x86_64 Release 固件..."
+	local r86s_tag
+	r86s_tag="$(gh api "repos/sadpig/Twrt/releases?per_page=30" --jq '[.[] | select(.draft == false and .prerelease == false) | select(.assets[]?.name | endswith("combined-efi.img.gz"))] | .[0].tag_name // empty')"
+	if [ -z "${r86s_tag}" ]; then
+		echo "错误: 未在 sadpig/Twrt 中找到 R86S (*-combined-efi.img.gz) 正式发布版本。" >&2
+		exit 1
+	fi
+	echo "==> 匹配到最新 R86S 发行版: ${r86s_tag}"
 	local tmp_img
 	tmp_img="$(mktemp -t twrt-efi).img.gz"
-	gh release download --repo sadpig/Twrt --pattern "*-combined-efi.img.gz" --output "${tmp_img}" --clobber
+	gh release download "${r86s_tag}" --repo sadpig/Twrt --pattern "*-combined-efi.img.gz" --output "${tmp_img}" --clobber
 	cmd_upgrade_router "${router_ip}" "${tmp_img}"
 	rm -f "${tmp_img}"
 }
@@ -270,10 +357,11 @@ case "${1:-help}" in
 	compile)        cmd_compile ;;
 	all)            cmd_clone && cmd_prepare && cmd_compile ;;
 	apply-live)     cmd_apply_live "${2:-192.168.11.1}" ;;
+	fix-passwall)   cmd_fix_passwall "${2:-192.168.11.1}" ;;
 	upgrade-router) cmd_upgrade_router "${2:-192.168.11.1}" "${3:-}" ;;
 	ota)            cmd_ota "${2:-192.168.11.1}" ;;
 	*)
-		echo "用法: $0 {clone|prepare|menuconfig|compile|all|apply-live [IP]|upgrade-router [IP] [IMG_PATH]|ota [IP]}"
+		echo "用法: $0 {clone|prepare|menuconfig|compile|all|apply-live [IP]|fix-passwall [IP]|upgrade-router [IP] [IMG_PATH]|ota [IP]}"
 		exit 1
 		;;
 esac

@@ -15,6 +15,7 @@ on:
       - main
     paths:
       - 'devices/**'
+      - 'shared/passwall/**'
       - 'build.sh'
       - '.github/workflows/build-twrt.yml'
   schedule:
@@ -35,7 +36,7 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
-    name: Build Twrt (${{ inputs.target || 'x86_64' }})
+    name: Build Twrt R86S (${{ inputs.target || 'x86_64' }})
 
     steps:
       - name: Checkout Twrt Repository
@@ -46,7 +47,7 @@ jobs:
       - name: Set Build Version
         id: version
         run: |
-          echo "TAG_VERSION=v$(date +'%Y.%m.%d')" >> $GITHUB_ENV
+          echo "TAG_VERSION=r86s-v$(date +'%Y.%m.%d')" >> $GITHUB_ENV
           echo "BUILD_DATE=$(date +'%Y-%m-%d %H:%M:%S')" >> $GITHUB_ENV
           echo "TARGET=${{ inputs.target || 'x86_64' }}" >> $GITHUB_ENV
 
@@ -135,17 +136,18 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.TAG_VERSION }}
-          name: "Twrt ${{ env.TAG_VERSION }} (${{ env.TARGET }})"
+          name: "Twrt R86S ${{ env.TAG_VERSION }} (${{ env.TARGET }})"
           body_path: release_notes.md
           files: release_files/*
           prerelease: false
-          make_latest: true
+          make_latest: false
 
-      - name: Clean Up Old Releases (Keep Latest 10)
-        uses: dev-drprasad/delete-older-releases@master
-        continue-on-error: true
-        with:
-          keep_latest: 10
-          delete_tags: true
+      - name: Clean Up Old R86S Releases (Keep Latest 10, Preserve OpenF50 Releases)
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          old_tags="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '[.[] | select(.tag_name | startswith("r86s-v"))] | .[10:] | .[].tag_name')"
+          for t in $old_tags; do
+            echo "==> 清理旧 R86S Release: $t"
+            gh release delete "$t" -R "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
+          done

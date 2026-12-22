@@ -1,0 +1,41 @@
+name: OpenF50 Website
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'openf50/site/**'
+      - 'openf50/tools/android-web.sh'
+      - 'openf50/tools/storage.sh'
+      - 'openf50/tools/android-boot-image.sh'
+      - 'openf50/tools/android-mount-openf50root.sh'
+      - 'openf50/android/magisk/openf50-linux-switch/switch.sh'
+      - '.github/workflows/openf50-pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: stage the site
+        working-directory: openf50
+        run: sh site/tools/stage.sh _site
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: openf50/_site
+      - id: deployment
+        uses: actions/deploy-pages@v4

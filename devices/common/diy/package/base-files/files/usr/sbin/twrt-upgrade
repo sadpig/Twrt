@@ -1,36 +1,87 @@
 #!/bin/sh
 #====================================================================
-# twrt-upgrade: 从 GitHub (sadpig/Twrt) 自动拉取最新 Release 固件并升级
+# twrt-upgrade: 从 GitHub (sadpig/Twrt) 拉取最新 R86S x86_64 Release 固件并升级
+# 说明:
+#   - 优先通过 github.com/releases.atom + expanded_assets 获取版本（不受共享代理 IP 60次/小时 API 限流影响）
+#   - 按 *-combined-efi.img.gz 资产精确筛选 R86S 发行版（兼容 r86s-v* 与历史 v*，不与 OpenF50 Release 混淆）
 # 用法:
 #   twrt-upgrade --check   # 仅检查是否有新版本
-#   twrt-upgrade           # 下载最新 UEFI 固件并保留配置升级
+#   twrt-upgrade           # 下载最新 R86S UEFI 固件并保留配置升级
 #====================================================================
 set -e
 
 REPO="sadpig/Twrt"
-API_URL="https://api.github.com/repos/${REPO}/releases/latest"
+ATOM_URL="https://github.com/${REPO}/releases.atom"
+API_URL="https://api.github.com/repos/${REPO}/releases?per_page=30"
+TMP_ATOM="/tmp/twrt-releases.atom"
+TMP_JSON="/tmp/twrt-releases.json"
 TMP_IMG="/tmp/twrt-latest-efi.img.gz"
 
-echo "==> 正在检查 ${REPO} 最新版本..."
-REL_JSON="$(curl -fsSL "$API_URL" 2>/dev/null || wget -qO- "$API_URL" 2>/dev/null || true)"
-if [ -z "$REL_JSON" ]; then
-	echo "错误: 无法连接到 GitHub API (${API_URL})，请检查网络连接。" >&2
+trap 'rm -f "$TMP_ATOM" "$TMP_JSON"' EXIT
+
+fetch_to() {
+	curl -fsSL --connect-timeout 10 --max-time 30 "$1" -o "$2" 2>/dev/null || \
+		wget -q -T 30 -O "$2" "$1" 2>/dev/null
+}
+
+echo "==> 正在检查 ${REPO} 最新 R86S (x86_64) 固件版本..."
+TAG_NAME=""
+DL_URL=""
+
+# 1. 免 API 限流路径: 解析 releases.atom 与 expanded_assets，匹配包含 combined-efi.img.gz 的最新 R86S Release
+if fetch_to "$ATOM_URL" "$TMP_ATOM"; then
+	TAGS="$(grep -oE '/releases/tag/[^"<> ]+' "$TMP_ATOM" | sed 's#^/releases/tag/##' | awk '!seen[$0]++')"
+	for t in $TAGS; do
+		asset_path="$( (curl -fsSL --connect-timeout 10 --max-time 20 "https://github.com/${REPO}/releases/expanded_assets/${t}" 2>/dev/null || \
+			wget -qO- -T 20 "https://github.com/${REPO}/releases/expanded_assets/${t}" 2>/dev/null || true) \
+			| grep -oE "/${REPO}/releases/download/[^\"<> ]+combined-efi\.img\.gz" | head -n 1 )"
+		if [ -n "$asset_path" ]; then
+			TAG_NAME="$t"
+			DL_URL="https://github.com${asset_path}"
+			break
+		fi
+	done
+fi
+
+# 2. 兜底路径: GitHub Releases API
+if [ -z "$DL_URL" ] && fetch_to "$API_URL" "$TMP_JSON"; then
+	REL_INFO="$(TWRT_REL_JSON="$TMP_JSON" lua -e '
+	local jsonc = require("luci.jsonc")
+	local f = assert(io.open(os.getenv("TWRT_REL_JSON"), "r"))
+	local data = jsonc.parse(f:read("*a"))
+	f:close()
+	if type(data) ~= "table" then os.exit(0) end
+	for _, rel in ipairs(data) do
+		if type(rel) == "table" and not rel.draft and not rel.prerelease and type(rel.assets) == "table" then
+			for _, a in ipairs(rel.assets) do
+				if type(a) == "table" and type(a.name) == "string" and a.name:match("combined%-efi%.img%.gz$") then
+					print((rel.tag_name or "") .. "\t" .. (a.browser_download_url or ""))
+					os.exit(0)
+				end
+			end
+		end
+	end
+	' 2>/dev/null || true)"
+	TAG_NAME="$(printf '%s\n' "$REL_INFO" | awk -F '\t' '{print $1}')"
+	DL_URL="$(printf '%s\n' "$REL_INFO" | awk -F '\t' '{print $2}')"
+fi
+
+if [ -z "$TAG_NAME" ]; then
+	echo "错误: 无法获取 ${REPO} 最新 R86S 发行版信息，请检查网络连接。" >&2
 	exit 1
 fi
 
-TAG_NAME="$(printf '%s\n' "$REL_JSON" | jsonfilter -e '@.tag_name' 2>/dev/null || true)"
-DL_URL="$(printf '%s\n' "$REL_JSON" | jsonfilter -e '@.assets[*].browser_download_url' 2>/dev/null | grep 'combined-efi\.img\.gz$' | head -n 1 || true)"
 CUR_REV="$(grep '^DISTRIB_REVISION=' /etc/openwrt_release 2>/dev/null | cut -d"'" -f2 || echo 'unknown')"
 
 echo "    当前系统版本: ${CUR_REV}"
-echo "    云端最新版本: ${TAG_NAME:-未知}"
+echo "    云端最新版本: ${TAG_NAME}"
 
 if [ "${1:-}" = "--check" ]; then
 	exit 0
 fi
 
 if [ -z "$DL_URL" ]; then
-	echo "错误: 未在最新 Release 中找到 *-combined-efi.img.gz 固件资产。" >&2
+	echo "错误: 未在 ${REPO} Releases 中找到 *-combined-efi.img.gz 固件资产。" >&2
 	exit 1
 fi
 

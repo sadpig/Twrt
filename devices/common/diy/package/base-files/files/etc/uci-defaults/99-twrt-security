@@ -173,7 +173,7 @@ if [ -x /etc/init.d/wsdd2 ] && [ -z "$(uci -q get samba4.@sambashare[0])" ]; the
 fi
 
 # 保护代理配置、PassWall 自愈补丁与网卡调优脚本不被 sysupgrade 清除
-for p in /etc/mihomo/ /etc/config/kuli-helper /etc/sysctl.d/98-twrt-r86s.conf /etc/hotplug.d/net/50-twrt-nic-tuning /usr/sbin/twrt-nic-tune /usr/sbin/twrt-passwall-fix /etc/init.d/twrt-passwall-fix; do
+for p in /etc/mihomo/ /etc/config/kuli-helper /etc/sysctl.d/98-twrt-r86s.conf /etc/hotplug.d/net/50-twrt-nic-tuning /usr/sbin/twrt-nic-tune /usr/sbin/twrt-passwall-fix /usr/lib/twrt/passwall-defaults.sh /etc/init.d/twrt-passwall-fix; do
 	grep -qxF "$p" /etc/sysupgrade.conf 2>/dev/null || echo "$p" >> /etc/sysupgrade.conf
 done
 
@@ -262,40 +262,15 @@ if [ -f /www/luci-static/resources/view/package-manager.js ]; then
 		/www/luci-static/resources/view/package-manager.js 2>/dev/null || true
 fi
 
-# 17. 修复 PassWall 26.12 上游缺陷并固化国内直连 / 海外全端口代理 + 加密 DoH + 每日规则自动更新基线
+# 17. 修复 PassWall 26.12 上游缺陷并固化国内直连 / 海外全端口代理 + 加密 DoH + 每日规则自动更新基线（复用 shared/passwall 共享脚本）
 if [ -x /usr/sbin/twrt-passwall-fix ]; then
 	/usr/sbin/twrt-passwall-fix >/dev/null 2>&1 || true
 fi
 if [ -x /etc/init.d/twrt-passwall-fix ]; then
 	/etc/init.d/twrt-passwall-fix enable 2>/dev/null || true
 fi
-if [ -f /etc/config/passwall ]; then
-	# 保留用户当前的开关、节点与订阅，仅收口分流与安全基线：国内 IP/网站 100% 直连，海外全端口走代理
-	uci -q set passwall.@global[0].chn_list='direct'
-	uci -q set passwall.@global[0].tcp_proxy_mode='proxy'
-	uci -q set passwall.@global[0].udp_proxy_mode='proxy'
-	uci -q set passwall.@global[0].use_direct_list='1'
-	uci -q set passwall.@global[0].use_proxy_list='1'
-	uci -q set passwall.@global[0].use_gfw_list='0'
-	uci -q set passwall.@global[0].chinadns_ng_default_tag='none'
-	uci -q set passwall.@global[0].filter_proxy_ipv6='1'
-	if [ -z "$(uci -q get passwall.@global[0].dns_mode)" ]; then
-		uci -q set passwall.@global[0].dns_mode='sing-box'
-		uci -q set passwall.@global[0].v2ray_dns_mode='doh'
-		uci -q set passwall.@global[0].remote_dns_doh='https://1.1.1.1/dns-query'
-	fi
-	uci -q set passwall.@global_forwarding[0].tcp_redir_ports='1:65535'
-	uci -q set passwall.@global_forwarding[0].udp_redir_ports='1:65535'
-	uci -q set passwall.@global_forwarding[0].ipv6_tproxy='0'
-	uci -q set passwall.@global_forwarding[0].ipv6_leak_guard='1'
-	uci -q set passwall.@global_forwarding[0].webrtc_leak_guard='1'
-	uci -q set passwall.@global_forwarding[0].udp_proxy_drop_ports='443'
-	uci -q set passwall.@global_rules[0].chnlist_update='1'
-	uci -q set passwall.@global_rules[0].chnroute_update='1'
-	uci -q set passwall.@global_rules[0].chnroute6_update='1'
-	uci -q set passwall.@global_rules[0].gfwlist_update='1'
-	uci -q set passwall.@global_rules[0].update_week_mode='7'
-	uci -q set passwall.@global_rules[0].update_time_mode='04:30'
+if [ -x /usr/lib/twrt/passwall-defaults.sh ]; then
+	/usr/lib/twrt/passwall-defaults.sh >/dev/null 2>&1 || true
 fi
 
 uci -q commit
