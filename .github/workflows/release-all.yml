@@ -307,7 +307,7 @@ jobs:
       - name: Compute Unique OpenF50 Release Tag
         working-directory: .
         run: |
-          base="v$(date +'%Y.%m.%d')"
+          base="openf50-v$(date +'%Y.%m.%d')"
           [ "${IS_PRE}" = "true" ] && base="${base}-pre"
           TAG="${base}"
           n=1
@@ -422,7 +422,7 @@ jobs:
 
       - name: Clean Up Old OpenF50 Releases (Keep Latest 10)
         run: |
-          old_tags="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '[.[] | select((.tag_name | startswith("v")) and (.assets[]?.name == "openf50-kernel.tar.gz"))] | .[10:] | .[].tag_name')"
+          old_tags="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '[.[] | select(((.tag_name | startswith("openf50-v")) or (.tag_name | startswith("v"))) and (.assets[]?.name == "openf50-kernel.tar.gz"))] | .[10:] | .[].tag_name')"
           for t in $old_tags; do
             echo "==> 清理旧 OpenF50 Release: $t"
             gh release delete "$t" -R "$GITHUB_REPOSITORY" --yes --cleanup-tag || true

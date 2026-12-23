@@ -152,6 +152,10 @@ uci commit dhcp
 uci commit firewall
 uci commit network
 grep -q '^ttyGS0:' /etc/inittab || echo 'ttyGS0::askfirst:/usr/libexec/login.sh' >> /etc/inittab
+# Unify Twrt default root password to "root" if empty/locked (existing user passwords remain preserved)
+if grep -qE '^root:(:|\*|\!):' /etc/shadow 2>/dev/null; then
+	sed -i 's|^root:[^:]*:|root:\$1\$TwrtSalt\$yQfUbPXNwm5I6uVSSQMf./:|' /etc/shadow
+fi
 # the marker last
 if [ "$run" != done ]; then
 	uci -q batch <<UCI

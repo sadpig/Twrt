@@ -28,4 +28,5 @@
 
 - 任何脚本或配置改动后，**必须**运行 `./twrt.sh check`（即 `scripts/check-repo.sh`）并确保零报错通过。
 - 新增标准 OpenWrt 设备时，应基于 `devices/_template/` 创建 `devices/<id>/` 并在 `devices.json` 注册，不要把设备特定脚本混入 `shared/`。
+- 全设备统一基线：所有支持设备默认 `root` 密码统一为 `root`；所有设备 Release 标签统一遵循 **`<device_id>-vYYYY.MM.DD`** 规范（`r86s-v*`、`cudy-tr3600-v*`、`openf50-v*`）。
 - 涉及在线设备（R86S `192.168.11.1`、OpenF50/U30 Air `192.168.77.1`/`78.1` 或 ADB）的操作，严禁在输出中打印 Wi-Fi 密钥、订阅链接或代理节点地址/UUID/密码等敏感凭据。

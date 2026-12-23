@@ -45,7 +45,7 @@
       "engine": "openf50-rootfs",
       "path": "devices/openf50",
       "default_ip": "192.168.77.1",
-      "release_prefix": "v",
+      "release_prefix": "openf50-v",
       "asset_pattern": "openf50-openwrt-luci-rootfs.tar.gz",
       "make_latest": true,
       "enabled": true

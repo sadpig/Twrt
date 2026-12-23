@@ -271,7 +271,7 @@ manifest_load() {  # the zip's manifest, read like the conf file: only these key
         case $_k in TAG|SYSTEM|OS|UBUNTU|KERNEL|KERNEL_ASSET|ROOTFS_ASSET|SHA256_KERNEL|SHA256_ROOTFS) eval "$_k=\$_v" ;; esac
     done < "$1"
     _ok=1
-    case $TAG in v[0-9]*) ;; *) _ok= ;; esac
+    case $TAG in openf50-v[0-9]*|v[0-9]*) ;; *) _ok= ;; esac
     case $TAG in *[!0-9A-Za-z._-]*|*..*) _ok= ;; esac
     case $SYSTEM:$OS:$UBUNTU:$ROOTFS_ASSET in
         openwrt:openwrt::openf50-openwrt-rootfs.tar.gz) ;;

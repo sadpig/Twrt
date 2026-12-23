@@ -142,7 +142,8 @@ if isinstance(trels, list):
                 continue
             tag = rel.get("tag_name", "")
             names = [a.get("name", "") for a in rel.get("assets", [])]
-            if tag.startswith(pref) and any(n.endswith(pat) for n in names):
+            prefix_ok = tag.startswith(pref) or (d["id"] == "openf50" and tag.startswith("v"))
+            if prefix_ok and any(n.endswith(pat) for n in names):
                 matched = {"tag": tag, "published_at": (rel.get("published_at") or "")[:10]}
                 break
         report["twrt_releases"][d["id"]] = matched or {"tag": "none"}

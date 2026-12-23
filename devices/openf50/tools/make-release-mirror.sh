@@ -13,7 +13,7 @@ set -eu
 [ $# = 3 ] || { echo "usage: tools/make-release-mirror.sh ZIPDIR OUT TAG" >&2; exit 2; }
 SRC=$1; OUT=$2; TAG=$3
 PART_MIB=${OPENF50_MIRROR_PART_MIB:-45}
-case $TAG in v[0-9]*) ;; *) echo "not a release tag: $TAG" >&2; exit 2 ;; esac
+case $TAG in openf50-v[0-9]*|v[0-9]*) ;; *) echo "not a release tag: $TAG" >&2; exit 2 ;; esac
 case $TAG in *[!0-9A-Za-z._]*|*..*) echo "not a release tag: $TAG" >&2; exit 2 ;; esac
 case $PART_MIB in ''|*[!0-9]*|0) echo "OPENF50_MIRROR_PART_MIB must be a number of MiB" >&2; exit 2 ;; esac
 [ "$PART_MIB" -le 45 ] || { echo "a part may have at most 45 MiB (the page refuses larger ones)" >&2; exit 2; }

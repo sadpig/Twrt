@@ -16,7 +16,7 @@ export class GithubError extends Error {
   constructor(code, message, extra) { super(message || code); this.name = "GithubError"; this.code = code; Object.assign(this, extra || {}); }
 }
 
-const TAG = /^v[0-9][0-9A-Za-z._-]{0,40}$/;
+const TAG = /^(?:openf50-)?v[0-9][0-9A-Za-z._-]{0,40}$/;
 const NAME = /^[0-9A-Za-z][0-9A-Za-z._-]{0,120}$/;
 
 function cleanRelease(r, repo) {
@@ -78,8 +78,9 @@ export function zipName(tag, system, kernel) { return `openf50-magisk-${tag}-${s
 // Can the web installer use this release at all? Its zips' installer must know OPENF50_ANSWERS; releases up to
 // LAST_RELEASE_WITHOUT_WEB are known not to (the page still checks the zip itself once it is picked).
 export function releaseSupportsWeb(release) {
-  if (!/^v\d{4}\.\d{2}\.\d{2}/.test(release.tag)) return true;      // not a dated tag: decided by the zip
-  return release.tag.slice(0, 11) > LAST_RELEASE_WITHOUT_WEB;
+  const dated = release.tag.replace(/^openf50-/, "");
+  if (!/^v\d{4}\.\d{2}\.\d{2}/.test(dated)) return true;      // not a dated tag: decided by the zip
+  return dated.slice(0, 11) > LAST_RELEASE_WITHOUT_WEB;
 }
 
 // the zip of a release for a system and a kernel: { name, size, sha256, url } or null when the release has none

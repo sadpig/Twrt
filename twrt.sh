@@ -551,7 +551,7 @@ cmd_promote() {
 	gh release view "${tag}" --repo sadpig/Twrt --json tagName,isPrerelease,name >/dev/null
 	local args=(--repo sadpig/Twrt --prerelease=false)
 	case "${tag}" in
-		v[0-9]*)
+		openf50-v[0-9]*|v[0-9]*)
 			echo "==> 识别为 OpenF50 发行版 (${tag})，晋升正式版并设为 Latest..."
 			args+=(--latest)
 			;;

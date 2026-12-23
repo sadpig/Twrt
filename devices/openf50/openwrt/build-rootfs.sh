@@ -497,6 +497,10 @@ if [ -e /in/busybox ]; then
 fi
 mkdir -p $R/etc/openf50
 printf "%s\n" "${OPENF50_VERSION:-dev}" > $R/etc/openf50/image-version
+# Unify default root password to "root" across all Twrt devices when empty/locked in base rootfs
+if grep -qE "^root:(:|\*|\!):" $R/etc/shadow 2>/dev/null; then
+    sed -i "s|^root:[^:]*:|root:\$1\$TwrtSalt\$yQfUbPXNwm5I6uVSSQMf./:|" $R/etc/shadow
+fi
 # enable the services (rc.common "enable" needs ubus, which is not running in the build container)
 # accounts still those of the image until an installer or openf50-update puts the device ones in place
 : > $R/etc/.openf50-accounts-from-image

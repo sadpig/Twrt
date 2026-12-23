@@ -17,7 +17,7 @@
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **`r86s`** | R86S 软路由（N5105 + 双 10G `mlx4` + 双 2.5G `igc` + 1G `igb`） | `x86_64` | **`apk`** | `openwrt-source` (纯官方 OpenWrt 25.12 源码编译) | `192.168.11.1/24` (`root`/`root`) | `r86s-vYYYY.MM.DD` | [`devices/r86s/README.md`](devices/r86s/README.md) |
 | **`cudy-tr3600`** | Cudy BE3600 / TR3600 v1 Wi-Fi 7 路由（MT7987B + MT7990 + 双 2.5G） | `aarch64_cortex-a53` | **`apk`** | `openwrt-source` (纯官方 OpenWrt 25.12 + 硬件修复补丁) | `10.10.8.1/24` (`root`/`root`) | `cudy-tr3600-vYYYY.MM.DD` | [`devices/cudy-tr3600/README.md`](devices/cudy-tr3600/README.md) |
-| **`openf50`** | ZTE F50 / MU300 / U30 Air / V50 随身 Wi-Fi（Unisoc UMS9620） | `aarch64` | **`apk`** | `openf50-rootfs` (官方 OpenWrt 25.12.7 + 5.4/6.18/7.2 多内核 + Magisk) | `192.168.77.1` / `78.1` / `79.1` | `vYYYY.MM.DD` (`Latest`) | [`devices/openf50/README.md`](devices/openf50/README.md) |
+| **`openf50`** | ZTE F50 / MU300 / U30 Air / V50 随身 Wi-Fi（Unisoc UMS9620） | `aarch64` | **`apk`** | `openf50-rootfs` (官方 OpenWrt 25.12.7 + 5.4/6.18/7.2 多内核 + Magisk) | `192.168.77.1` / `78.1` / `79.1` (`root`/`root`) | `openf50-vYYYY.MM.DD` (`Latest`) | [`devices/openf50/README.md`](devices/openf50/README.md) |
 
 ---
 
@@ -114,9 +114,10 @@ Twrt/
 ```
 
 > 设备端直接升级命令：
-> - **R86S**：`twrt-upgrade --check` / `twrt-upgrade`（整包固件 OTA，免 GitHub API 限流，自动筛选 `combined-efi.img.gz`）
-> - **ZTE F50 / U30 Air / V50**：`openf50-update`（整包固件 OTA，自动拉取 `sadpig/Twrt` 最新 `v*` Release 并保留全部配置）
-> - **双端软件包在线追平官方原版**：`twrt-pkg-upgrade --check` / `twrt-pkg-upgrade`（自动从官方 OpenWrt 25.12 & PassWall APK 源 + 官方 GitHub Release 升级用户态应用，跳过内核保护包并自动运行 `twrt-passwall-fix`）
+> - **R86S / Cudy BE3600 / 新增标准设备**：`twrt-upgrade --check` / `twrt-upgrade`（整包固件 OTA，按 `/etc/twrt-device` 自动匹配 `<device_id>-v*` 与 SHA-256 校验）
+> - **ZTE F50 / U30 Air / V50**：`openf50-update`（整包固件 OTA，自动拉取 `sadpig/Twrt` 最新 `openf50-v*` Release 并保留全部配置）
+> - **全设备统一规范**：默认登录账号/密码均为 **`root` / `root`**，所有设备 Release 标签统一采用 **`<device_id>-vYYYY.MM.DD`**（灰度为 `-pre`）
+> - **全端软件包与三大代理内核在线追平官方原版**：`twrt-pkg-upgrade --check` / `twrt-pkg-upgrade`（自动从官方 OpenWrt 25.12 & PassWall APK 源 + 官方 GitHub Release 升级用户态应用与 Xray/Sing-Box/Hysteria2，跳过内核保护包并自动运行 `twrt-passwall-fix`）
 
 ---
 

@@ -15,9 +15,9 @@ TAG=${3:-$(basename "$R")}
 # The installer's manifest_load accepts only this tag, so a zip built with another one would fail on the device
 # instead of here; the tag also goes into sed replacements and file names, so this comes before either.
 tag_ok=1
-case $TAG in v[0-9]*) ;; *) tag_ok= ;; esac
+case $TAG in openf50-v[0-9]*|v[0-9]*) ;; *) tag_ok= ;; esac
 case $TAG in *[!0-9A-Za-z._-]*|*..*) tag_ok= ;; esac
-[ -n "$tag_ok" ] || { echo "the tag '$TAG' is not one the installer accepts: v[0-9] and then letters, digits, . _ - (no ..)" >&2; exit 1; }
+[ -n "$tag_ok" ] || { echo "the tag '$TAG' is not one the installer accepts: [openf50-]v[0-9] and then letters, digits, . _ - (no ..)" >&2; exit 1; }
 sha() { (sha256sum "$1" 2>/dev/null || shasum -a 256 "$1") | cut -d' ' -f1; }
 for f in openf50-kernel.tar.gz openf50-kernel-6.18.tar.gz openf50-kernel-7.2.tar.gz openf50-openwrt-rootfs.tar.gz \
          openf50-openwrt-luci-rootfs.tar.gz openf50-ubuntu-rootfs.tar.gz openf50-ubuntu-26.04-rootfs.tar.gz; do
@@ -26,8 +26,8 @@ for f in openf50-kernel.tar.gz openf50-kernel-6.18.tar.gz openf50-kernel-7.2.tar
         { echo "$f is missing from $R or does not match its SHA256SUMS" >&2; exit 1; }
 done
 mkdir -p "$2"; O=$(cd "$2" && pwd)
-# Magisk wants an integer that grows: the date in the tag (v2026.10.06 -> 20261006)
-code=$(printf '%s' "$TAG" | tr -cd 0-9 | cut -c1-9); [ -n "$code" ] || code=1
+# Magisk wants an integer that grows: the date in the tag (openf50-v2026.10.06 / v2026.10.06 -> 20261006)
+code=$(printf '%s' "${TAG#openf50-}" | tr -cd 0-9 | cut -c1-9); [ -n "$code" ] || code=1
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 tar -xzOf "$R/openf50-kernel.tar.gz" ./busybox > "$W/busybox"
 [ -s "$W/busybox" ] || { echo "openf50-kernel.tar.gz has no busybox" >&2; exit 1; }

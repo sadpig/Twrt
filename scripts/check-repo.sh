@@ -30,6 +30,7 @@ for d in devices:
     seen.add(did)
     p = root / d["path"]
     assert p.is_dir(), f"missing device dir: {p}"
+    assert d.get("release_prefix") == f"{did}-v", f"device {did} release_prefix must follow '<id>-v' rule, got {d.get('release_prefix')!r}"
     assert d["engine"] in ("openwrt-source", "openwrt-imagebuilder", "openf50-rootfs"), f"unknown engine: {d['engine']}"
     if d["engine"] == "openwrt-source":
         for req in ("settings.ini", ".config"):

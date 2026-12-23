@@ -423,7 +423,7 @@ FETCH_NO_NETWORK=10; FETCH_BAD_HOST=11; FETCH_FAILED=12; FETCH_BAD_SIZE=13; FETC
 zip_tag() {  # the tag in a release zip's name, or nothing
     # in the shell's own patterns: the sed of a busybox built for Android (bionic's regex) knows no \| in a basic
     # expression, so the sed that did this on a computer said "not a release zip" to every name on a device
-    case $1 in openf50-magisk-v[0-9]*.zip) ;; *) return 0 ;; esac
+    case $1 in openf50-magisk-openf50-v[0-9]*.zip|openf50-magisk-v[0-9]*.zip) ;; *) return 0 ;; esac
     _zt=${1#openf50-magisk-}; _zt=${_zt%.zip}
     case $_zt in *-k5.4|*-k6.18|*-k7.2) _zt=${_zt%-k*} ;; *) return 0 ;; esac
     case $_zt in

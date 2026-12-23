@@ -18,5 +18,5 @@ RUN sed -i 's/^# *\(en_US.UTF-8\|tr_TR.UTF-8\)/\1/' /etc/locale.gen && locale-ge
  && ln -sf /usr/share/zoneinfo/Europe/Istanbul /etc/localtime && echo Europe/Istanbul > /etc/timezone \
  && echo openf50 > /etc/hostname \
  && (id ubuntu >/dev/null 2>&1 || useradd -m -s /bin/bash ubuntu) \
- && usermod -aG sudo ubuntu && echo 'ubuntu:ubuntu' | chpasswd \
+ && usermod -aG sudo ubuntu && echo 'ubuntu:ubuntu' | chpasswd && echo 'root:root' | chpasswd \
  && printf 'LABEL=openf50root / ext4 defaults,noatime 0 1\n' > /etc/fstab

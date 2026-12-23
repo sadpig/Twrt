@@ -10,7 +10,7 @@ set -eu
 MODE=${1:-}; TAG=${2:-}; ACTION=${3:-published}
 REPO=${GITHUB_REPOSITORY:-sadpig/Twrt}
 [ -n "$TAG" ] || { echo "usage: $0 release|zips TAG [published|released]" >&2; exit 2; }
-case "$TAG" in v[0-9]*) ;; *) echo "not a release tag: $TAG" >&2; exit 2 ;; esac
+case "$TAG" in openf50-v[0-9]*|v[0-9]*) ;; *) echo "not a release tag: $TAG" >&2; exit 2 ;; esac
 case "$TAG" in *[!0-9A-Za-z._-]*|*..*) echo "not a release tag: $TAG" >&2; exit 2 ;; esac
 : "${TELEGRAM_BOT_TOKEN:?}" "${TELEGRAM_CHAT_ID:?}"
 

@@ -1,13 +1,13 @@
 name: OpenF50 Magisk Installers
 
-# 仅响应 OpenF50 的 vYYYY.MM.DD Release（自动忽略 r86s-v* 等其他设备发行版标签）
+# 仅响应 OpenF50 的 openf50-vYYYY.MM.DD（及历史 vYYYY.MM.DD）Release，自动忽略 r86s-v* / cudy-tr3600-v* 等其他设备发行版标签
 on:
   release:
     types: [published]
   workflow_dispatch:
     inputs:
       tag:
-        description: 'OpenF50 Release tag, e.g. v2026.12.23'
+        description: 'OpenF50 Release tag, e.g. openf50-v2026.12.23'
         required: true
 
 permissions:
@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   zips:
-    if: startsWith(github.event.release.tag_name || github.event.inputs.tag, 'v')
+    if: startsWith(github.event.release.tag_name || github.event.inputs.tag, 'openf50-v') || startsWith(github.event.release.tag_name || github.event.inputs.tag, 'v')
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -32,7 +32,7 @@ jobs:
         working-directory: .
         run: |
           tag_ok=1
-          case "$TAG" in v[0-9]*) ;; *) tag_ok= ;; esac
+          case "$TAG" in openf50-v[0-9]*|v[0-9]*) ;; *) tag_ok= ;; esac
           case "$TAG" in *[!0-9A-Za-z._-]*|*..*) tag_ok= ;; esac
           [ -n "$tag_ok" ] || { echo "not an OpenF50 release tag: $TAG"; exit 1; }
       - uses: actions/checkout@v7
@@ -86,9 +86,9 @@ jobs:
           git add -A
           git -c user.name='Twrt OpenF50 release' -c user.email='noreply@github.com' commit -q -m "Mirror of $GITHUB_REPOSITORY $TAG"
           git push -q --force "$remote" "HEAD:refs/heads/$TAG"
-          keep=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" --jq '[.[] | select(.draft | not) | select(.tag_name | startswith("v"))] | [(map(select(.prerelease | not)) | .[0].tag_name), (map(select(.prerelease)) | .[0].tag_name)] | .[] | select(. != null)')
+          keep=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" --jq '[.[] | select(.draft | not) | select((.tag_name | startswith("openf50-v")) or (.tag_name | startswith("v")))] | [(map(select(.prerelease | not)) | .[0].tag_name), (map(select(.prerelease)) | .[0].tag_name)] | .[] | select(. != null)')
           for b in $(git ls-remote --heads "$remote" | awk '{ sub("^refs/heads/", "", $2); print $2 }'); do
-            case "$b" in v[0-9]*) ;; *) continue ;; esac
+            case "$b" in openf50-v[0-9]*|v[0-9]*) ;; *) continue ;; esac
             case "$b" in *[!0-9A-Za-z._-]*) continue ;; esac
             [ "$b" != "$TAG" ] || continue
             echo "$keep" | grep -qxF "$b" && continue
