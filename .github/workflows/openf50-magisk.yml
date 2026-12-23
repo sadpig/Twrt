@@ -35,7 +35,7 @@ jobs:
           case "$TAG" in v[0-9]*) ;; *) tag_ok= ;; esac
           case "$TAG" in *[!0-9A-Za-z._-]*|*..*) tag_ok= ;; esac
           [ -n "$tag_ok" ] || { echo "not an OpenF50 release tag: $TAG"; exit 1; }
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.TAG }}
       - name: Install Tools

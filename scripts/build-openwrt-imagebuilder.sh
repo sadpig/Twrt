@@ -138,6 +138,22 @@ cp -f "${SHARED_PW}/passwall-defaults.sh" "${OVERLAY_DIR}/usr/lib/twrt/passwall-
 ln -sf ../init.d/twrt-passwall-fix "${OVERLAY_DIR}/etc/rc.d/S90twrt-passwall-fix"
 [ -f "${IB_DIR}/keys/openwrt-passwall-build.pem" ] && cp -f "${IB_DIR}/keys/openwrt-passwall-build.pem" "${OVERLAY_DIR}/etc/apk/keys/"
 
+# 写入多设备 OTA 身份元数据 /etc/twrt-device（供 twrt-upgrade 精确匹配本设备 Release）
+if [ -f "${ROOT_DIR}/devices.json" ] && command -v python3 >/dev/null 2>&1; then
+	python3 - "${ROOT_DIR}/devices.json" "${DEVICE_ID}" "${OVERLAY_DIR}/etc/twrt-device" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+for d in data["devices"]:
+    if d["id"] == sys.argv[2]:
+        suf = d.get("asset_pattern", "*.img.gz").lstrip("*-")
+        with open(sys.argv[3], "w", encoding="utf-8") as f:
+            f.write(f"TWRT_DEVICE_ID='{d['id']}'\n")
+            f.write(f"TWRT_RELEASE_PREFIX='{d.get('release_prefix', d['id'] + '-v')}'\n")
+            f.write(f"TWRT_ASSET_SUFFIX='{suf}'\n")
+        break
+PY
+fi
+
 if [ -d "${DEVICE_DIR}/files" ]; then
 	cp -Rf "${DEVICE_DIR}/files/." "${OVERLAY_DIR}/"
 	rm -f "${OVERLAY_DIR}/.gitkeep"

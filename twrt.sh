@@ -6,13 +6,13 @@
 # 用法:
 #   ./twrt.sh list                                         # 列出所有支持设备、包管理器与构建引擎
 #   ./twrt.sh status [r86s_ip]                             # 一键巡检全部在线设备状态（R86S + OpenF50/U30 Air）
-#   ./twrt.sh sync-upstream [--json]                       # 追踪官方 OpenWrt / PassWall / Vantage / mu300-linux 上游更新与补丁状态
+#   ./twrt.sh sync-upstream [--json]                       # 追踪官方 OpenWrt / PassWall / Vantage / Aurora / mu300-linux 上游状态
 #   ./twrt.sh bump-upstream [--branch X] [--rootfs Y] [--apply] # 校验并单点升级官方 OpenWrt 上游分支/小版本
 #   ./twrt.sh promote <tag>                                # 将验证通过的 prerelease 灰度版本晋升为正式 Release
-#   ./twrt.sh check                                        # 运行全仓库结构、语法与单元测试校验
+#   ./twrt.sh check                                        # 运行全仓库结构、安全门禁、语法与单元测试校验
 #   ./twrt.sh build <device> [step]                        # 编译指定设备 (openwrt-source / openwrt-imagebuilder)
-#   ./twrt.sh apply-live [IP]                              # 将 Twrt 加固、R86S 网卡调优与共享 PassWall 同步到在线 R86S
-#   ./twrt.sh fix-passwall [IP|adb]                        # 推送共享 PassWall 自愈修复与国内直连基线到任意在线设备
+#   ./twrt.sh apply-live [IP]                              # 将 Twrt 加固、R86S 网卡调优与共享层全套工具同步到在线 R86S
+#   ./twrt.sh fix-passwall [IP|adb]                        # 推送共享 PassWall 自愈修复与国内/外企直连基线到任意在线设备
 #   ./twrt.sh update-rules [all|IP|adb]                    # 立即触发在线设备批量拉取最新国内与外企直连规则库 (chnlist/chnroute)
 #   ./twrt.sh upgrade-pkgs [all|IP|adb] [--check]          # 在线跟随官方原版升级所有用户态 APK 软件包、PassWall 与 Vantage 主题
 #   ./twrt.sh upgrade-router [IP] [IMG]                    # 将本地 UEFI 镜像上传并保留配置刷入 R86S
@@ -24,14 +24,76 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SHARED_COMMON="${ROOT_DIR}/shared/openwrt-common"
 SHARED_PW="${ROOT_DIR}/shared/passwall"
 
+#--------------------------------------------------------------------
+# 通用远程通信辅助函数（避免密码明文出现在子进程参数，统一错误处理）
+#--------------------------------------------------------------------
+adb_ready() {
+	command -v adb >/dev/null 2>&1 && adb devices 2>/dev/null | awk 'NR>1 && $2=="device"{found=1} END{exit !found}'
+}
+
+r_ssh() {
+	local host="$1" timeout_sec="$2" cmd="$3"
+	local pass="${ROUTER_PASS:-root}"
+	TWRT_SSH_HOST="$host" TWRT_SSH_PASS="$pass" TWRT_SSH_TIMEOUT="$timeout_sec" TWRT_SSH_CMD="$cmd" expect -c '
+		set timeout $env(TWRT_SSH_TIMEOUT)
+		spawn ssh -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new "root@$env(TWRT_SSH_HOST)" $env(TWRT_SSH_CMD)
+		expect {
+			"*assword:*" { send "$env(TWRT_SSH_PASS)\r"; exp_continue }
+			eof
+		}
+		lassign [wait] pid spawnid os_error value
+		exit $value
+	'
+}
+
+r_scp_put() {
+	local host="$1" timeout_sec="$2" remote_path="$3"
+	shift 3
+	local pass="${ROUTER_PASS:-root}"
+	local srcs
+	srcs="$(printf '%s\n' "$@")"
+	TWRT_SSH_PASS="$pass" TWRT_SSH_TIMEOUT="$timeout_sec" TWRT_SCP_SRCS="$srcs" TWRT_SCP_DST="root@${host}:${remote_path}" expect -c '
+		log_user 0
+		set timeout $env(TWRT_SSH_TIMEOUT)
+		set files [split [string trimright $env(TWRT_SCP_SRCS) "\n"] "\n"]
+		set cmd [concat [list scp -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new] $files [list $env(TWRT_SCP_DST)]]
+		spawn {*}$cmd
+		expect {
+			"*assword:*" { send "$env(TWRT_SSH_PASS)\r"; exp_continue }
+			eof
+		}
+		lassign [wait] pid spawnid os_error value
+		exit $value
+	'
+}
+
+r_scp_get() {
+	local host="$1" timeout_sec="$2" remote_path="$3" local_path="$4"
+	local pass="${ROUTER_PASS:-root}"
+	TWRT_SSH_HOST="$host" TWRT_SSH_PASS="$pass" TWRT_SSH_TIMEOUT="$timeout_sec" TWRT_SCP_SRC="root@${host}:${remote_path}" TWRT_SCP_DST="$local_path" expect -c '
+		log_user 0
+		set timeout $env(TWRT_SSH_TIMEOUT)
+		spawn scp -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new $env(TWRT_SCP_SRC) $env(TWRT_SCP_DST)
+		expect {
+			"*assword:*" { send "$env(TWRT_SSH_PASS)\r"; exp_continue }
+			eof
+		}
+		lassign [wait] pid spawnid os_error value
+		exit $value
+	'
+}
+
+#--------------------------------------------------------------------
+# 1. 设备清单与在线全设备健康巡检
+#--------------------------------------------------------------------
 cmd_list() {
 	python3 - "${ROOT_DIR}/devices.json" <<'PY'
 import json, sys
 data = json.load(open(sys.argv[1], encoding="utf-8"))
 up = data.get("upstream", {})
-print(f"Twrt 仓库: {data['repo']}  (上游官方 OpenWrt: {up.get('repo', 'https://github.com/openwrt/openwrt')} @ {up.get('branch', 'openwrt-25.12')})\n")
+print(f"Twrt 仓库: {data['repo']}  (上游官方 OpenWrt: {up.get('repo', 'https://github.com/openwrt/openwrt')} @ {up.get('branch', 'openwrt-25.12')} / RootFS {up.get('rootfs_release', '-')})\n")
 print(f"{'ID':<12} {'架构':<10} {'包管理':<8} {'构建引擎':<20} {'默认IP':<15} {'Release前缀':<12} {'状态':<6} 设备名称")
-print("-" * 104)
+print("-" * 106)
 for d in data["devices"]:
     st = "启用" if d.get("enabled", True) else "停用"
     print(f"{d['id']:<12} {d['arch']:<10} {d.get('pkg_manager','apk'):<8} {d['engine']:<20} {d.get('default_ip','-'):<15} {d['release_prefix']:<12} {st:<6} {d['name']}")
@@ -40,7 +102,6 @@ PY
 
 cmd_status() {
 	local r86s_ip="${1:-192.168.11.1}"
-	local router_pass="${ROUTER_PASS:-root}"
 
 	echo "===================================================================="
 	echo " Twrt 全设备在线健康巡检"
@@ -48,23 +109,25 @@ cmd_status() {
 
 	echo "[1] R86S (${r86s_ip})"
 	if ping -c 1 -W 1000 "${r86s_ip}" >/dev/null 2>&1; then
-		local r86s_out
-		r86s_out="$(expect -c "
-			set timeout 20
-			spawn ssh -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \"root@${r86s_ip}\" {
-				rev=\$(grep '^DISTRIB_REVISION=' /etc/openwrt_release 2>/dev/null | cut -d\"'\" -f2 || echo unknown)
-				kern=\$(uname -r)
-				pkg=\$(command -v apk >/dev/null 2>&1 && echo apk || echo opkg)
-				cca=\$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || echo -)
-				qd=\$(sysctl -n net.core.default_qdisc 2>/dev/null || echo -)
-				epp=\$(cat /sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference 2>/dev/null || echo -)
-				pw_fix=\$([ -x /etc/rc.d/S90twrt-passwall-fix ] && echo S90_ON || echo OFF)
-				pw_cnt=\$(ps w | grep -E '/tmp/etc/passwall/bin/' | grep -v grep | wc -l)
-				echo \"STATUS_LINE|rev=\${rev}|kern=\${kern}|pkg=\${pkg}|net=\${cca}+\${qd}|epp=\${epp}|pw_fix=\${pw_fix}|pw_procs=\${pw_cnt}\"
-			}
-			expect \"*assword:*\" { send \"${router_pass}\r\" }
-			expect eof
-		" 2>/dev/null | tr -d '\r' | grep '^STATUS_LINE|' | tail -n 1 || true)"
+		local r86s_probe r86s_out
+		r86s_probe='
+			rev=$(grep "^DISTRIB_REVISION=" /etc/openwrt_release 2>/dev/null | cut -d"'"'"'" -f2 || echo unknown)
+			kern=$(uname -r)
+			pkg=$(command -v apk >/dev/null 2>&1 && echo apk || echo opkg)
+			if [ "$pkg" = "apk" ]; then
+				pw_ver=$(apk list --installed --manifest luci-app-passwall 2>/dev/null | awk "NR==1{print \$2}")
+			else
+				pw_ver=$(opkg list-installed luci-app-passwall 2>/dev/null | awk "{print \$3}")
+			fi
+			chn=$(wc -l < /usr/share/passwall/rules/chnlist 2>/dev/null || echo 0)
+			cca=$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || echo -)
+			qd=$(sysctl -n net.core.default_qdisc 2>/dev/null || echo -)
+			epp=$(cat /sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference 2>/dev/null || echo -)
+			pw_fix=$([ -x /etc/rc.d/S90twrt-passwall-fix ] && echo S90_ON || echo OFF)
+			pw_cnt=$(ps w | grep -E "/tmp/etc/passwall/bin/" | grep -v grep | wc -l)
+			echo "STATUS_LINE|rev=${rev}|kern=${kern}|pkg=${pkg}|pw=${pw_ver:-none}(${pw_cnt})|chn=${chn}|net=${cca}+${qd}|epp=${epp}|fix=${pw_fix}"
+		'
+		r86s_out="$(r_ssh "${r86s_ip}" 20 "${r86s_probe}" 2>/dev/null | tr -d '\r' | grep '^STATUS_LINE|' | tail -n 1 || true)"
 		if [ -n "${r86s_out}" ]; then
 			printf '%s\n' "${r86s_out}" | sed 's/^STATUS_LINE|/    在线 | /; s/|/  |  /g'
 		else
@@ -75,20 +138,25 @@ cmd_status() {
 	fi
 
 	echo "[2] OpenF50 / U30 Air / V50 (USB ADB)"
-	if command -v adb >/dev/null 2>&1 && adb devices 2>/dev/null | awk 'NR>1 && $2=="device"{found=1} END{exit !found}'; then
+	if adb_ready; then
 		adb shell '
 			ver=$(cat /etc/openf50/image-version 2>/dev/null || echo unknown)
 			kern=$(uname -r)
 			pkg=$(command -v apk >/dev/null 2>&1 && echo apk || echo opkg)
+			pw_ver=$(apk list --installed --manifest luci-app-passwall 2>/dev/null | awk "NR==1{print \$2}")
+			chn=$(wc -l < /usr/share/passwall/rules/chnlist 2>/dev/null || echo 0)
 			pw_fix=$([ -x /etc/rc.d/S90twrt-passwall-fix ] && echo S90_ON || echo OFF)
 			pw_cnt=$(ps w | grep -E "/tmp/etc/passwall/bin/" | grep -v grep | wc -l)
-			echo "    在线 | ver=${ver}  |  kern=${kern}  |  pkg=${pkg}  |  pw_fix=${pw_fix}  |  pw_procs=${pw_cnt}"
+			echo "    在线 | ver=${ver}  |  kern=${kern}  |  pkg=${pkg}  |  pw=${pw_ver:-none}(${pw_cnt})  |  chn=${chn}  |  fix=${pw_fix}"
 		' 2>/dev/null || echo "    ADB 已连接（命令采集失败）"
 	else
 		echo "    未连接（未检测到 ADB 设备）"
 	fi
 }
 
+#--------------------------------------------------------------------
+# 2. 本地多引擎构建调度
+#--------------------------------------------------------------------
 cmd_build() {
 	local dev="${1:-r86s}"
 	local step="${2:-all}"
@@ -125,135 +193,76 @@ PY
 	esac
 }
 
+#--------------------------------------------------------------------
+# 3. 在线同步加固、PassWall 自愈、规则刷新与原版软件包升级
+#--------------------------------------------------------------------
 cmd_apply_live() {
 	local router_ip="${1:-192.168.11.1}"
-	local router_pass="${ROUTER_PASS:-root}"
 	local common_files="${SHARED_COMMON}/files"
 	local r86s_files="${ROOT_DIR}/devices/r86s/files"
 
-	echo "==> 正在将 Twrt 安全加固、R86S 网卡调优与共享 PassWall 自愈层同步至 root@${router_ip} ..."
-	expect -c "
-		log_user 0
-		set timeout 60
-		spawn ssh -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \"root@${router_ip}\" \"mkdir -p /usr/sbin /usr/lib/twrt /etc/init.d /etc/hotplug.d/net\"
-		expect \"*assword:*\" { send \"${router_pass}\r\" }
-		expect eof
+	echo "==> 正在将 Twrt 安全加固、R86S 网卡调优与共享层全套工具同步至 root@${router_ip} ..."
+	r_ssh "${router_ip}" 30 "mkdir -p /usr/sbin /usr/lib/twrt /etc/init.d /etc/hotplug.d/net /etc/apk/keys" >/dev/null
+	r_scp_put "${router_ip}" 30 "/etc/banner" "${common_files}/etc/banner"
+	r_scp_put "${router_ip}" 30 "/etc/apk/keys/openwrt-passwall-build.pem" "${common_files}/etc/apk/keys/openwrt-passwall-build.pem"
+	r_scp_put "${router_ip}" 30 "/usr/sbin/" \
+		"${common_files}/usr/sbin/twrt-upgrade" \
+		"${common_files}/usr/sbin/twrt-pkg-upgrade" \
+		"${r86s_files}/usr/sbin/twrt-nic-tune" \
+		"${SHARED_PW}/twrt-passwall-fix"
+	r_scp_put "${router_ip}" 30 "/usr/lib/twrt/passwall-defaults.sh" "${SHARED_PW}/passwall-defaults.sh"
+	r_scp_put "${router_ip}" 30 "/etc/hotplug.d/net/50-twrt-nic-tuning" "${r86s_files}/etc/hotplug.d/net/50-twrt-nic-tuning"
+	r_scp_put "${router_ip}" 30 "/etc/init.d/twrt-passwall-fix" "${SHARED_PW}/twrt-passwall-fix.init"
+	r_scp_put "${router_ip}" 30 "/etc/init.d/twrt-nic-tune" "${r86s_files}/etc/init.d/twrt-nic-tune"
+	r_scp_put "${router_ip}" 30 "/tmp/99-twrt-security" "${common_files}/etc/uci-defaults/99-twrt-security"
 
-		spawn scp -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \
-			\"${common_files}/etc/banner\" \
-			\"root@${router_ip}:/etc/banner\"
-		expect \"*assword:*\" { send \"${router_pass}\r\" }
-		expect eof
+	local apply_cmd='
+		chmod +x /usr/sbin/twrt-upgrade /usr/sbin/twrt-pkg-upgrade /usr/sbin/twrt-nic-tune /usr/sbin/twrt-passwall-fix /usr/lib/twrt/passwall-defaults.sh /etc/hotplug.d/net/50-twrt-nic-tuning /etc/init.d/twrt-nic-tune /etc/init.d/twrt-passwall-fix
+		printf "TWRT_DEVICE_ID='\''r86s'\''\nTWRT_RELEASE_PREFIX='\''r86s-v'\''\nTWRT_ASSET_SUFFIX='\''combined-efi.img.gz'\''\n" > /etc/twrt-device
+		pw_cfg_before=$(md5sum /etc/config/passwall 2>/dev/null | awk "{print \$1}" || true)
+		pw_fix_out=$(/usr/sbin/twrt-passwall-fix 2>&1 || true)
+		[ -n "$pw_fix_out" ] && echo "$pw_fix_out"
+		sh /tmp/99-twrt-security
+		rm -f /tmp/99-twrt-security
+		pw_cfg_after=$(md5sum /etc/config/passwall 2>/dev/null | awk "{print \$1}" || true)
 
-		spawn scp -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \
-			\"${common_files}/usr/sbin/twrt-upgrade\" \
-			\"${r86s_files}/usr/sbin/twrt-nic-tune\" \
-			\"${SHARED_PW}/twrt-passwall-fix\" \
-			\"root@${router_ip}:/usr/sbin/\"
-		expect \"*assword:*\" { send \"${router_pass}\r\" }
-		expect eof
-
-		spawn scp -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \
-			\"${SHARED_PW}/passwall-defaults.sh\" \
-			\"root@${router_ip}:/usr/lib/twrt/passwall-defaults.sh\"
-		expect \"*assword:*\" { send \"${router_pass}\r\" }
-		expect eof
-
-		spawn scp -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \
-			\"${r86s_files}/etc/hotplug.d/net/50-twrt-nic-tuning\" \
-			\"root@${router_ip}:/etc/hotplug.d/net/50-twrt-nic-tuning\"
-		expect \"*assword:*\" { send \"${router_pass}\r\" }
-		expect eof
-
-		spawn scp -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \
-			\"${SHARED_PW}/twrt-passwall-fix.init\" \
-			\"root@${router_ip}:/etc/init.d/twrt-passwall-fix\"
-		expect \"*assword:*\" { send \"${router_pass}\r\" }
-		expect eof
-
-		spawn scp -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \
-			\"${r86s_files}/etc/init.d/twrt-nic-tune\" \
-			\"root@${router_ip}:/etc/init.d/twrt-nic-tune\"
-		expect \"*assword:*\" { send \"${router_pass}\r\" }
-		expect eof
-
-		spawn scp -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \
-			\"${common_files}/etc/uci-defaults/99-twrt-security\" \
-			\"root@${router_ip}:/tmp/99-twrt-security\"
-		expect \"*assword:*\" { send \"${router_pass}\r\" }
-		expect eof
-	"
-	expect -c "
-		set timeout 120
-		spawn ssh -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \"root@${router_ip}\" {
-			chmod +x /usr/sbin/twrt-upgrade /usr/sbin/twrt-nic-tune /usr/sbin/twrt-passwall-fix /usr/lib/twrt/passwall-defaults.sh /etc/hotplug.d/net/50-twrt-nic-tuning /etc/init.d/twrt-nic-tune /etc/init.d/twrt-passwall-fix
-			pw_cfg_before=\$(md5sum /etc/config/passwall 2>/dev/null | awk '{print \$1}' || true)
-			pw_fix_out=\$(/usr/sbin/twrt-passwall-fix 2>&1 || true)
-			[ -n \"\$pw_fix_out\" ] && echo \"\$pw_fix_out\"
-			sh /tmp/99-twrt-security
-			rm -f /tmp/99-twrt-security
-			pw_cfg_after=\$(md5sum /etc/config/passwall 2>/dev/null | awk '{print \$1}' || true)
-			sed -i \"s/Kwrt/Twrt/g; s/kwrt/twrt/g; s/Kiddin\x27/Twrt/g\" /etc/openwrt_release /etc/os-release /usr/lib/os-release /etc/device_info /etc/banner 2>/dev/null || true
-			sed -i \"s/menuentry \\\"Kwrt/menuentry \\\"Twrt/g\" /boot/grub/grub.cfg 2>/dev/null || true
-			sed -i \"/openwrt\\.ai/d; /kiddin9\\/Kwrt/d; /t\\.me\\/opkwrt/d\" /www/luci-static/resources/view/status/include/10_system.js 2>/dev/null || true
-
-			if command -v opkg >/dev/null 2>&1; then
-				for svc in haproxy fastnet kulicloud linkease-app-entry quickstart startdhns upnpd miniupnpd aria2; do
-					/etc/init.d/\$svc stop 2>/dev/null || true
-					/etc/init.d/\$svc disable 2>/dev/null || true
-				done
-				opkg remove --force-depends \
-					app-meta-fastnet luci-i18n-fastnet-zh-cn luci-app-fastnet fastnet \
-					linkease-app-entry luci-lib-linkeaseauth \
-					luci-app-kulicloud \
-					luci-app-quickstart quickstart luci-app-istorex luci-app-store luci-mod-dashboard \
-					haproxy luci-app-gpsysupgrade aria2-openssl \
-					ruby-bigdecimal ruby-date ruby-digest ruby-enc ruby-io-nonblock ruby-io-wait \
-					ruby-ipaddr ruby-openssl ruby-pstore ruby-psych ruby-socket ruby-stringio ruby-yaml \
-					ruby libruby3.4 2>/dev/null || true
-				rm -rf /etc/config/fastnet /etc/config/kulicloud /etc/config/quickstart /etc/config/istore /etc/config/istorex /etc/config/linkease_app_entry /etc/config/*-opkg /etc/config/*.backup /etc/nginx/*-opkg 2>/dev/null || true
-				sed -i \"s/, kmod-hwmon-pwmfan//g; s/, kmod-nft-nat6//g\" /usr/lib/opkg/status 2>/dev/null || true
-				if grep -A 3 \"^Package: smartdns\$\" /usr/lib/opkg/status 2>/dev/null | grep -q \"Version:.*_rc\"; then
-					sed -i \"/^Package: smartdns\$/,/^$/d\" /usr/lib/opkg/status
-					opkg install smartdns 2>/dev/null || true
-				fi
-			fi
-
-			/etc/init.d/sysctl restart 2>/dev/null || true
-			/etc/init.d/zram start 2>/dev/null || true
-			/etc/init.d/system reload 2>/dev/null || true
-			/etc/init.d/cron restart 2>/dev/null || true
-			/etc/init.d/dropbear reload 2>/dev/null || true
-			/etc/init.d/nginx reload 2>/dev/null || true
-			/etc/init.d/dnsmasq reload 2>/dev/null || true
-			/etc/init.d/firewall reload 2>/dev/null || true
-			if { [ -n \"\$pw_fix_out\" ] || [ \"\$pw_cfg_before\" != \"\$pw_cfg_after\" ]; } && [ \"\$(uci -q get passwall.@global[0].enabled)\" = \"1\" ] && [ -x /etc/init.d/passwall ]; then
-				/etc/init.d/passwall restart 2>/dev/null || true
-			fi
-			rm -rf /tmp/luci-*
-		}
-		expect \"*assword:*\" { send \"${router_pass}\r\" }
-		expect eof
-	"
+		/etc/init.d/sysctl restart 2>/dev/null || true
+		/etc/init.d/zram start 2>/dev/null || true
+		/etc/init.d/system reload 2>/dev/null || true
+		/etc/init.d/cron restart 2>/dev/null || true
+		/etc/init.d/dropbear reload 2>/dev/null || true
+		/etc/init.d/nginx reload 2>/dev/null || true
+		/etc/init.d/dnsmasq reload 2>/dev/null || true
+		/etc/init.d/firewall reload 2>/dev/null || true
+		if { [ -n "$pw_fix_out" ] || [ "$pw_cfg_before" != "$pw_cfg_after" ]; } && [ "$(uci -q get passwall.@global[0].enabled)" = "1" ] && [ -x /etc/init.d/passwall ]; then
+			/etc/init.d/passwall restart 2>/dev/null || true
+		fi
+		rm -rf /tmp/luci-*
+	'
+	r_ssh "${router_ip}" 120 "${apply_cmd}"
 	echo "==> 在线路由器 ${router_ip} 已同步为最新 Twrt 状态！"
 }
 
 cmd_fix_passwall() {
 	local target="${1:-192.168.11.1}"
-	local target_pass="${ROUTER_PASS:-root}"
 
 	if [ "${target}" = "adb" ]; then
-		echo "==> 正在通过 ADB 向在线 OpenF50 / U30 Air / V50 推送共享 PassWall 自愈修复与国内直连基线..."
+		if ! adb_ready; then
+			echo "错误: 未检测到已连接的 ADB 设备。" >&2
+			exit 1
+		fi
+		echo "==> 正在通过 ADB 向在线 OpenF50 / U30 Air / V50 推送共享 PassWall 自愈修复与国内/外企直连基线..."
 		adb shell 'mkdir -p /usr/sbin /usr/lib/twrt /etc/init.d /etc/uci-defaults /opt/openf50/bin'
-		adb push "${SHARED_PW}/twrt-passwall-fix" /usr/sbin/twrt-passwall-fix
-		adb push "${SHARED_PW}/twrt-passwall-fix.init" /etc/init.d/twrt-passwall-fix
-		adb push "${SHARED_PW}/passwall-defaults.sh" /usr/lib/twrt/passwall-defaults.sh
+		adb push "${SHARED_PW}/twrt-passwall-fix" /usr/sbin/twrt-passwall-fix >/dev/null
+		adb push "${SHARED_PW}/twrt-passwall-fix.init" /etc/init.d/twrt-passwall-fix >/dev/null
+		adb push "${SHARED_PW}/passwall-defaults.sh" /usr/lib/twrt/passwall-defaults.sh >/dev/null
+		adb push "${SHARED_COMMON}/files/usr/sbin/twrt-pkg-upgrade" /usr/sbin/twrt-pkg-upgrade >/dev/null
 		[ -f "${ROOT_DIR}/devices/openf50/openwrt/luci-overlay/etc/uci-defaults/92-openf50-passwall" ] && \
-			adb push "${ROOT_DIR}/devices/openf50/openwrt/luci-overlay/etc/uci-defaults/92-openf50-passwall" /etc/uci-defaults/92-openf50-passwall
+			adb push "${ROOT_DIR}/devices/openf50/openwrt/luci-overlay/etc/uci-defaults/92-openf50-passwall" /etc/uci-defaults/92-openf50-passwall >/dev/null
 		[ -f "${ROOT_DIR}/devices/openf50/rootfs/overlay/opt/openf50/bin/openf50-update" ] && \
-			adb push "${ROOT_DIR}/devices/openf50/rootfs/overlay/opt/openf50/bin/openf50-update" /opt/openf50/bin/openf50-update
+			adb push "${ROOT_DIR}/devices/openf50/rootfs/overlay/opt/openf50/bin/openf50-update" /opt/openf50/bin/openf50-update >/dev/null
 		adb shell '
-			chmod 755 /usr/sbin/twrt-passwall-fix /usr/lib/twrt/passwall-defaults.sh /etc/init.d/twrt-passwall-fix /etc/uci-defaults/92-openf50-passwall /opt/openf50/bin/openf50-update 2>/dev/null || true
+			chmod 755 /usr/sbin/twrt-passwall-fix /usr/sbin/twrt-pkg-upgrade /usr/lib/twrt/passwall-defaults.sh /etc/init.d/twrt-passwall-fix /etc/uci-defaults/92-openf50-passwall /opt/openf50/bin/openf50-update 2>/dev/null || true
 			pw_cfg_before=$(md5sum /etc/config/passwall 2>/dev/null | awk "{print \$1}" || true)
 			pw_fix_out=$(/usr/sbin/twrt-passwall-fix 2>&1 || true)
 			[ -n "$pw_fix_out" ] && echo "$pw_fix_out" || echo "[twrt-passwall-fix] PassWall 源码已是最新修复状态"
@@ -264,95 +273,116 @@ cmd_fix_passwall() {
 				/etc/init.d/passwall restart 2>/dev/null || true
 			fi
 		'
-		echo "==> ADB 设备 PassWall 自愈修复与国内直连/海外全端口代理基线已就绪！"
+		echo "==> ADB 设备 PassWall 自愈修复与国内/外企直连基线已就绪！"
 		return 0
 	fi
 
-	echo "==> 正在向在线 OpenWrt 设备 root@${target} 推送共享 PassWall 自愈修复与国内直连基线..."
-	expect -c "
-		log_user 0
-		set timeout 45
-		spawn ssh -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \"root@${target}\" \"mkdir -p /usr/sbin /usr/lib/twrt /etc/init.d\"
-		expect {
-			\"*assword:*\" { send \"${target_pass}\r\"; exp_continue }
-			eof
-		}
+	echo "==> 正在向在线 OpenWrt 设备 root@${target} 推送共享 PassWall 自愈修复与国内/外企直连基线..."
+	r_ssh "${target}" 30 "mkdir -p /usr/sbin /usr/lib/twrt /etc/init.d" >/dev/null
+	r_scp_put "${target}" 30 "/usr/sbin/twrt-passwall-fix" "${SHARED_PW}/twrt-passwall-fix"
+	r_scp_put "${target}" 30 "/etc/init.d/twrt-passwall-fix" "${SHARED_PW}/twrt-passwall-fix.init"
+	r_scp_put "${target}" 30 "/usr/lib/twrt/passwall-defaults.sh" "${SHARED_PW}/passwall-defaults.sh"
 
-		spawn scp -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \
-			\"${SHARED_PW}/twrt-passwall-fix\" \"root@${target}:/usr/sbin/twrt-passwall-fix\"
-		expect {
-			\"*assword:*\" { send \"${target_pass}\r\"; exp_continue }
-			eof
-		}
-
-		spawn scp -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \
-			\"${SHARED_PW}/twrt-passwall-fix.init\" \"root@${target}:/etc/init.d/twrt-passwall-fix\"
-		expect {
-			\"*assword:*\" { send \"${target_pass}\r\"; exp_continue }
-			eof
-		}
-
-		spawn scp -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \
-			\"${SHARED_PW}/passwall-defaults.sh\" \"root@${target}:/usr/lib/twrt/passwall-defaults.sh\"
-		expect {
-			\"*assword:*\" { send \"${target_pass}\r\"; exp_continue }
-			eof
-		}
-	"
-	expect -c "
-		set timeout 60
-		spawn ssh -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \"root@${target}\" {
-			chmod +x /usr/sbin/twrt-passwall-fix /usr/lib/twrt/passwall-defaults.sh /etc/init.d/twrt-passwall-fix
-			pw_cfg_before=\$(md5sum /etc/config/passwall 2>/dev/null | awk '{print \$1}' || true)
-			pw_fix_out=\$(/usr/sbin/twrt-passwall-fix 2>&1 || true)
-			[ -n \"\$pw_fix_out\" ] && echo \"\$pw_fix_out\" || echo \"[twrt-passwall-fix] PassWall 源码已是最新修复状态\"
-			/etc/init.d/twrt-passwall-fix enable 2>/dev/null || true
-			/usr/lib/twrt/passwall-defaults.sh
-			pw_cfg_after=\$(md5sum /etc/config/passwall 2>/dev/null | awk '{print \$1}' || true)
-			for p in /usr/sbin/twrt-passwall-fix /usr/lib/twrt/passwall-defaults.sh /etc/init.d/twrt-passwall-fix; do
-				grep -qxF \"\$p\" /etc/sysupgrade.conf 2>/dev/null || echo \"\$p\" >> /etc/sysupgrade.conf
-			done
-			if { [ -n \"\$pw_fix_out\" ] || [ \"\$pw_cfg_before\" != \"\$pw_cfg_after\" ]; } && [ \"\$(uci -q get passwall.@global[0].enabled)\" = \"1\" ] && [ -x /etc/init.d/passwall ]; then
-				/etc/init.d/passwall restart 2>/dev/null || true
-			fi
-		}
-		expect {
-			\"*assword:*\" { send \"${target_pass}\r\"; exp_continue }
-			eof
-		}
-	"
-	echo "==> 设备 ${target} 的 PassWall 自愈修复与国内直连/海外全端口代理基线已就绪！"
+	local fix_cmd='
+		chmod +x /usr/sbin/twrt-passwall-fix /usr/lib/twrt/passwall-defaults.sh /etc/init.d/twrt-passwall-fix
+		pw_cfg_before=$(md5sum /etc/config/passwall 2>/dev/null | awk "{print \$1}" || true)
+		pw_fix_out=$(/usr/sbin/twrt-passwall-fix 2>&1 || true)
+		[ -n "$pw_fix_out" ] && echo "$pw_fix_out" || echo "[twrt-passwall-fix] PassWall 源码已是最新修复状态"
+		/etc/init.d/twrt-passwall-fix enable 2>/dev/null || true
+		/usr/lib/twrt/passwall-defaults.sh
+		pw_cfg_after=$(md5sum /etc/config/passwall 2>/dev/null | awk "{print \$1}" || true)
+		for p in /usr/sbin/twrt-passwall-fix /usr/lib/twrt/passwall-defaults.sh /etc/init.d/twrt-passwall-fix; do
+			grep -qxF "$p" /etc/sysupgrade.conf 2>/dev/null || echo "$p" >> /etc/sysupgrade.conf
+		done
+		if { [ -n "$pw_fix_out" ] || [ "$pw_cfg_before" != "$pw_cfg_after" ]; } && [ "$(uci -q get passwall.@global[0].enabled)" = "1" ] && [ -x /etc/init.d/passwall ]; then
+			/etc/init.d/passwall restart 2>/dev/null || true
+		fi
+	'
+	r_ssh "${target}" 60 "${fix_cmd}"
+	echo "==> 设备 ${target} 的 PassWall 自愈修复与国内/外企直连基线已就绪！"
 }
 
+cmd_update_rules() {
+	local target="${1:-all}"
+
+	if [ "${target}" = "all" ]; then
+		cmd_update_rules 192.168.11.1 || true
+		echo ""
+		cmd_update_rules adb || true
+		return 0
+	fi
+
+	if [ "${target}" = "adb" ]; then
+		if ! adb_ready; then
+			echo "==> [OpenF50] 跳过规则更新: 未检测到 ADB 设备。"
+			return 0
+		fi
+		echo "==> [OpenF50] 正在触发 ADB 设备批量更新 PassWall 国内与外企直连规则库..."
+		adb shell 'lua /usr/share/passwall/rule_update.lua log "chnlist,chnroute,chnroute6,gfwlist" 1 && /etc/init.d/passwall restart >/dev/null 2>&1 && wc -l /usr/share/passwall/rules/chnlist /usr/share/passwall/rules/chnroute'
+		echo "==> [OpenF50] 规则库更新与热重载完成！"
+		return 0
+	fi
+
+	echo "==> [R86S] 正在触发 root@${target} 批量更新 PassWall 国内与外企直连规则库..."
+	r_ssh "${target}" 120 'lua /usr/share/passwall/rule_update.lua log "chnlist,chnroute,chnroute6,gfwlist" 1 && /etc/init.d/passwall restart >/dev/null 2>&1 && wc -l /usr/share/passwall/rules/chnlist /usr/share/passwall/rules/chnroute'
+	echo "==> [R86S] 规则库更新与热重载完成！"
+}
+
+cmd_upgrade_pkgs() {
+	local target="${1:-all}"
+	local extra_flag="${2:-}"
+	local pkg_script="${SHARED_COMMON}/files/usr/sbin/twrt-pkg-upgrade"
+
+	case "${target}" in
+		--check|-c)
+			extra_flag="--check"
+			target="all"
+			;;
+	esac
+
+	if [ "${target}" = "all" ]; then
+		cmd_upgrade_pkgs 192.168.11.1 "${extra_flag}" || true
+		echo ""
+		cmd_upgrade_pkgs adb "${extra_flag}" || true
+		return 0
+	fi
+
+	if [ "${target}" = "adb" ]; then
+		if ! adb_ready; then
+			echo "==> [OpenF50] 跳过官方软件包升级: 未检测到 ADB 设备。"
+			return 0
+		fi
+		echo "==> [OpenF50] 正在向 ADB 设备同步 twrt-pkg-upgrade 并跟随官方原版检查/升级软件包..."
+		adb push "${pkg_script}" /usr/sbin/twrt-pkg-upgrade >/dev/null
+		adb shell "chmod +x /usr/sbin/twrt-pkg-upgrade && /usr/sbin/twrt-pkg-upgrade ${extra_flag}"
+		return 0
+	fi
+
+	echo "==> [R86S] 正在向 root@${target} 同步 twrt-pkg-upgrade 并跟随官方原版检查/升级软件包..."
+	r_scp_put "${target}" 30 "/usr/sbin/twrt-pkg-upgrade" "${pkg_script}"
+	r_ssh "${target}" 180 "chmod +x /usr/sbin/twrt-pkg-upgrade && /usr/sbin/twrt-pkg-upgrade ${extra_flag}"
+}
+
+#--------------------------------------------------------------------
+# 4. 配置备份、本地镜像刷机、全设备统一 OTA 与灰度晋升
+#--------------------------------------------------------------------
 backup_router_config() {
 	local router_ip="$1"
-	local router_pass="${ROUTER_PASS:-root}"
 	local bkp_dir="${ROOT_DIR}/backups"
 	local ts bkp_local
 	mkdir -p "${bkp_dir}"
 	ts="$(date +'%Y%m%d-%H%M%S')"
 	bkp_local="${bkp_dir}/r86s-config-${ts}.tar.gz"
 	echo "==> 正在从 root@${router_ip} 导出并拉取升级前配置备份至 ${bkp_local} ..."
-	expect -c "
-		log_user 0
-		set timeout 60
-		spawn ssh -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \"root@${router_ip}\" \"sysupgrade -b /tmp/twrt-pre-ota-backup.tar.gz\"
-		expect \"*assword:*\" { send \"${router_pass}\r\" }
-		expect eof
-		spawn scp -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \"root@${router_ip}:/tmp/twrt-pre-ota-backup.tar.gz\" \"${bkp_local}\"
-		expect \"*assword:*\" { send \"${router_pass}\r\" }
-		expect eof
-		spawn ssh -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \"root@${router_ip}\" \"rm -f /tmp/twrt-pre-ota-backup.tar.gz\"
-		expect \"*assword:*\" { send \"${router_pass}\r\" }
-		expect eof
-	"
+	r_ssh "${router_ip}" 60 "sysupgrade -b /tmp/twrt-pre-ota-backup.tar.gz" >/dev/null
+	r_scp_get "${router_ip}" 60 "/tmp/twrt-pre-ota-backup.tar.gz" "${bkp_local}"
+	r_ssh "${router_ip}" 30 "rm -f /tmp/twrt-pre-ota-backup.tar.gz" >/dev/null || true
 	[ -s "${bkp_local}" ] && echo "==> 配置备份完成: ${bkp_local} ($(du -h "${bkp_local}" | awk '{print $1}'))"
 }
 
 cmd_upgrade_router() {
 	local router_ip="${1:-192.168.11.1}"
 	local img_file="${2:-}"
-	local router_pass="${ROUTER_PASS:-root}"
 	local openwrt_dir="${OPENWRT_DIR:-${ROOT_DIR}/openwrt}"
 
 	if [ -z "${img_file}" ]; then
@@ -364,26 +394,11 @@ cmd_upgrade_router() {
 	fi
 
 	echo "==> 上传固件 $(basename "${img_file}") 到 root@${router_ip}:/tmp/firmware.img.gz ..."
-	expect -c "
-		set timeout 180
-		spawn scp -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \"${img_file}\" \"root@${router_ip}:/tmp/firmware.img.gz\"
-		expect \"*assword:*\" { send \"${router_pass}\r\" }
-		expect eof
-	"
+	r_scp_put "${router_ip}" 180 "/tmp/firmware.img.gz" "${img_file}"
 	echo "==> 校验固件完整性..."
-	expect -c "
-		set timeout 60
-		spawn ssh -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \"root@${router_ip}\" \"sysupgrade --test /tmp/firmware.img.gz\"
-		expect \"*assword:*\" { send \"${router_pass}\r\" }
-		expect eof
-	"
+	r_ssh "${router_ip}" 60 "sysupgrade --test /tmp/firmware.img.gz"
 	echo "==> 开始保留配置升级 (sysupgrade -v /tmp/firmware.img.gz)..."
-	expect -c "
-		set timeout 120
-		spawn ssh -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \"root@${router_ip}\" \"sysupgrade -v /tmp/firmware.img.gz\"
-		expect \"*assword:*\" { send \"${router_pass}\r\" }
-		expect eof
-	" || true
+	r_ssh "${router_ip}" 120 "sysupgrade -v /tmp/firmware.img.gz" || true
 	echo "==> 路由器正在重启并完成升级，请等待约 60 秒后重连 ${router_ip}。"
 }
 
@@ -396,25 +411,11 @@ cmd_ota() {
 	shift 2>/dev/null || true
 
 	case "${first}" in
-		all|r86s|openf50)
-			target_dev="${first}"
-			;;
-		--check)
-			target_dev="r86s"
-			mode="check"
-			;;
-		--dry-run)
-			target_dev="r86s"
-			mode="dry-run"
-			;;
-		--backup)
-			target_dev="r86s"
-			do_backup=1
-			;;
-		*)
-			target_dev="r86s"
-			router_ip="${first}"
-			;;
+		all|r86s|openf50) target_dev="${first}" ;;
+		--check)          target_dev="r86s"; mode="check" ;;
+		--dry-run)        target_dev="r86s"; mode="dry-run" ;;
+		--backup)         target_dev="r86s"; do_backup=1 ;;
+		*)                target_dev="r86s"; router_ip="${first}" ;;
 	esac
 
 	for arg in "$@"; do
@@ -427,67 +428,65 @@ cmd_ota() {
 	done
 
 	if [ "${target_dev}" = "all" ]; then
-		echo "==> 正在对所有已启用设备执行统一 OTA (${mode})..."
-		local flag=""
-		[ "${mode}" = "check" ] && flag="--check"
-		[ "${mode}" = "dry-run" ] && flag="--dry-run"
-		cmd_ota openf50 ${flag:+"${flag}"} || true
+		local extra_flags=()
+		[ "${mode}" = "check" ] && extra_flags+=(--check)
+		[ "${mode}" = "dry-run" ] && extra_flags+=(--dry-run)
+		[ "${do_backup}" = "1" ] && extra_flags+=(--backup)
+		echo "===================================================================="
+		echo " Twrt 全设备统一 OTA（模式: ${mode}）"
+		echo "===================================================================="
 		echo ""
-		cmd_ota r86s "${router_ip}" ${flag:+"${flag}"} $([ "${do_backup}" = "1" ] && echo "--backup")
+		echo ">>> [1/2] OpenF50 / U30 Air / V50 (ADB)"
+		if adb_ready; then
+			cmd_ota openf50 "${extra_flags[@]}" || true
+		else
+			echo "    跳过: 未检测到已连接的 ADB 设备。"
+		fi
+		echo ""
+		echo ">>> [2/2] R86S (${router_ip})"
+		if ping -c 1 -W 1000 "${router_ip}" >/dev/null 2>&1; then
+			cmd_ota r86s "${router_ip}" "${extra_flags[@]}" || true
+		else
+			echo "    跳过: ${router_ip} 当前不可达。"
+		fi
 		return 0
 	fi
 
 	if [ "${target_dev}" = "openf50" ]; then
-		echo "==> [OpenF50] 检查/升级在线 ZTE F50 / U30 Air / V50 (ADB)..."
-		if ! (command -v adb >/dev/null 2>&1 && adb devices 2>/dev/null | awk 'NR>1 && $2=="device"{found=1} END{exit !found}'); then
-			echo "    跳过: 未检测到已连接的 ADB 设备。"
-			return 0
+		if [ "${mode}" = "check" ] || [ "${mode}" = "dry-run" ]; then
+			echo "==> 正在检查在线 OpenF50 (ADB) 更新状态..."
+			adb shell "openf50-update check"
+		else
+			echo "==> 正在触发在线 OpenF50 (ADB) 拉取 sadpig/Twrt 最新 Release 并执行保留配置升级..."
+			adb shell "openf50-update apply --yes"
 		fi
-		case "${mode}" in
-			check)
-				adb shell "openf50-update check"
-				;;
-			dry-run)
-				adb shell "openf50-update check && echo '[dry-run] 未执行刷机'"
-				;;
-			*)
-				adb shell "openf50-update apply"
-				;;
-		esac
 		return 0
 	fi
 
-	echo "==> [R86S] 从 sadpig/Twrt 获取最新 R86S x86_64 Release 固件..."
+	echo "==> 正在查询 sadpig/Twrt 最新 R86S (x86_64) Release..."
 	local r86s_tag
-	r86s_tag="$(gh api "repos/sadpig/Twrt/releases?per_page=30" --jq '[.[] | select(.draft == false and .prerelease == false) | select(.assets[]?.name | endswith("combined-efi.img.gz"))] | .[0].tag_name // empty')"
-	if [ -z "${r86s_tag}" ]; then
-		echo "错误: 未在 sadpig/Twrt 中找到 R86S (*-combined-efi.img.gz) 正式发布版本。" >&2
+	r86s_tag="$(gh api "repos/sadpig/Twrt/releases?per_page=30" --jq '[.[] | select((.draft|not) and (.prerelease|not) and (.tag_name | startswith("r86s-v")) and ([.assets[].name | endswith("combined-efi.img.gz")] | any))][0].tag_name' 2>/dev/null || true)"
+	if [ -z "${r86s_tag}" ] || [ "${r86s_tag}" = "null" ]; then
+		echo "错误: 未找到可用的 R86S Release（需含 *-combined-efi.img.gz 资产）。" >&2
 		exit 1
 	fi
-	echo "    云端最新 R86S 版本: ${r86s_tag}"
+	echo "==> 云端最新 R86S Release: ${r86s_tag}"
+
 	if [ "${mode}" = "check" ]; then
-		if ping -c 1 -W 1000 "${router_ip}" >/dev/null 2>&1; then
-			local cur_rev
-			cur_rev="$(expect -c "
-				set timeout 15
-				spawn ssh -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \"root@${router_ip}\" \"grep '^DISTRIB_REVISION=' /etc/openwrt_release 2>/dev/null\"
-				expect \"*assword:*\" { send \"${ROUTER_PASS:-root}\r\" }
-				expect eof
-			" 2>/dev/null | tr -d '\r' | sed -n "s/^DISTRIB_REVISION='\([^']*\)'$/\1/p" | tail -n 1 || true)"
-			[ -n "${cur_rev}" ] && echo "    当前在线 R86S 版本: ${cur_rev}"
-		fi
+		r_ssh "${router_ip}" 20 'echo "    路由器当前版本: $(grep ^DISTRIB_REVISION= /etc/openwrt_release 2>/dev/null | cut -d"'\''" -f2 || echo unknown)"' || true
 		return 0
 	fi
 
-	local tmp_dir img_file sums_file img_name want_sha have_sha
-	tmp_dir="$(mktemp -d -t twrt-ota)"
-	trap 'rm -rf "${tmp_dir}"' RETURN
+	local tmpdir img_file sums_file img_name want_sha have_sha
+	tmpdir="$(mktemp -d)"
+	trap 'rm -rf "${tmpdir}"' EXIT
 
-	gh release download "${r86s_tag}" --repo sadpig/Twrt --pattern "*-combined-efi.img.gz" --pattern "sha256sums" --dir "${tmp_dir}" --clobber
-	img_file="$(find "${tmp_dir}" -maxdepth 1 -type f -name "*-combined-efi.img.gz" | head -n 1 || true)"
-	sums_file="${tmp_dir}/sha256sums"
-	if [ -z "${img_file}" ] || [ ! -f "${img_file}" ]; then
-		echo "错误: 下载 *-combined-efi.img.gz 失败。" >&2
+	echo "==> 正在下载 ${r86s_tag} 固件镜像与 sha256sums..."
+	gh release download "${r86s_tag}" --repo sadpig/Twrt -D "${tmpdir}" -p "*-combined-efi.img.gz" -p "sha256sums"
+	img_file="$(find "${tmpdir}" -maxdepth 1 -type f -name "*-combined-efi.img.gz" | head -n 1 || true)"
+	sums_file="${tmpdir}/sha256sums"
+	if [ -z "${img_file}" ] || [ ! -s "${img_file}" ]; then
+		echo "错误: 下载 R86S 固件失败。" >&2
 		exit 1
 	fi
 	img_name="$(basename "${img_file}")"
@@ -508,95 +507,6 @@ cmd_ota() {
 
 	[ "${do_backup}" = "1" ] && backup_router_config "${router_ip}"
 	cmd_upgrade_router "${router_ip}" "${img_file}"
-}
-
-cmd_update_rules() {
-	local target="${1:-all}"
-	local router_pass="${ROUTER_PASS:-root}"
-
-	if [ "${target}" = "all" ]; then
-		cmd_update_rules 192.168.11.1 || true
-		echo ""
-		cmd_update_rules adb || true
-		return 0
-	fi
-
-	if [ "${target}" = "adb" ]; then
-		if ! (command -v adb >/dev/null 2>&1 && adb devices 2>/dev/null | awk 'NR>1 && $2=="device"{found=1} END{exit !found}'); then
-			echo "==> [OpenF50] 跳过规则更新: 未检测到 ADB 设备。"
-			return 0
-		fi
-		echo "==> [OpenF50] 正在触发 ADB 设备批量更新 PassWall 国内与外企直连规则库..."
-		adb shell 'lua /usr/share/passwall/rule_update.lua log "chnlist,chnroute,chnroute6,gfwlist" 1 && /etc/init.d/passwall restart >/dev/null 2>&1'
-		echo "==> [OpenF50] 规则库更新与热重载完成！"
-		return 0
-	fi
-
-	echo "==> [R86S] 正在触发 root@${target} 批量更新 PassWall 国内与外企直连规则库..."
-	expect -c "
-		set timeout 120
-		spawn ssh -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \"root@${target}\" {
-			lua /usr/share/passwall/rule_update.lua log \"chnlist,chnroute,chnroute6,gfwlist\" 1
-			/etc/init.d/passwall restart >/dev/null 2>&1
-			wc -l /usr/share/passwall/rules/chnlist /usr/share/passwall/rules/chnroute
-		}
-		expect {
-			\"*assword:*\" { send \"${router_pass}\r\"; exp_continue }
-			eof
-		}
-	"
-	echo "==> [R86S] 规则库更新与热重载完成！"
-}
-
-cmd_upgrade_pkgs() {
-	local target="${1:-all}"
-	local extra_flag="${2:-}"
-	local router_pass="${ROUTER_PASS:-root}"
-	local pkg_script="${ROOT_DIR}/shared/openwrt-common/files/usr/sbin/twrt-pkg-upgrade"
-
-	case "${target}" in
-		--check|-c)
-			extra_flag="--check"
-			target="all"
-			;;
-	esac
-
-	if [ "${target}" = "all" ]; then
-		cmd_upgrade_pkgs 192.168.11.1 "${extra_flag}" || true
-		echo ""
-		cmd_upgrade_pkgs adb "${extra_flag}" || true
-		return 0
-	fi
-
-	if [ "${target}" = "adb" ]; then
-		if ! (command -v adb >/dev/null 2>&1 && adb devices 2>/dev/null | awk 'NR>1 && $2=="device"{found=1} END{exit !found}'); then
-			echo "==> [OpenF50] 跳过官方软件包升级: 未检测到 ADB 设备。"
-			return 0
-		fi
-		echo "==> [OpenF50] 正在向 ADB 设备同步 twrt-pkg-upgrade 并跟随官方原版检查/升级软件包..."
-		adb push "${pkg_script}" /usr/sbin/twrt-pkg-upgrade >/dev/null
-		adb shell "chmod +x /usr/sbin/twrt-pkg-upgrade && /usr/sbin/twrt-pkg-upgrade ${extra_flag}"
-		return 0
-	fi
-
-	echo "==> [R86S] 正在向 root@${target} 同步 twrt-pkg-upgrade 并跟随官方原版检查/升级软件包..."
-	expect -c "
-		log_user 0
-		set timeout 30
-		spawn scp -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \"${pkg_script}\" \"root@${target}:/usr/sbin/twrt-pkg-upgrade\"
-		expect {
-			\"*assword:*\" { send \"${router_pass}\r\"; exp_continue }
-			eof
-		}
-	"
-	expect -c "
-		set timeout 180
-		spawn ssh -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \"root@${target}\" \"chmod +x /usr/sbin/twrt-pkg-upgrade && /usr/sbin/twrt-pkg-upgrade ${extra_flag}\"
-		expect {
-			\"*assword:*\" { send \"${router_pass}\r\"; exp_continue }
-			eof
-		}
-	"
 }
 
 cmd_promote() {

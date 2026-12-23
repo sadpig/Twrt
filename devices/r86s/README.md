@@ -26,9 +26,16 @@
 # 在线同步安全加固、网卡调优与共享 PassWall 自愈补丁至 192.168.11.1
 ./twrt.sh apply-live 192.168.11.1
 
-# 仅同步共享 PassWall 修复与国内直连基线
+# 仅同步共享 PassWall 修复与国内/外企直连基线
 ./twrt.sh fix-passwall 192.168.11.1
 
-# 拉取云端最新 r86s-v* Release 固件并保留配置 OTA 升级
-./twrt.sh ota 192.168.11.1
+# 立即批量刷新国内与外企直连规则库（含 Webex / Cisco / Zoom / M365 / SAP 等）
+./twrt.sh update-rules 192.168.11.1
+
+# 在线跟随官方原版升级所有用户态 APK 软件包、PassWall 与 Vantage（跳过内核保护包）
+./twrt.sh upgrade-pkgs 192.168.11.1 --check
+./twrt.sh upgrade-pkgs 192.168.11.1
+
+# 备份配置到本地 backups/ 并拉取云端最新 r86s-v* Release 固件保留配置 OTA 升级
+./twrt.sh ota r86s 192.168.11.1 --backup
 ```

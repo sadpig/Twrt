@@ -1,9 +1,9 @@
 #!/bin/sh
 #====================================================================
-# twrt-upgrade: 从 GitHub (sadpig/Twrt) 拉取最新 R86S x86_64 Release 固件并升级
+# twrt-upgrade: Twrt 多设备通用 GitHub Release 固件 OTA 升级工具
 # 特性:
-#   - 优先通过 github.com/releases.atom + expanded_assets 发现版本（不受共享代理 IP 60次/小时 API 限流影响）
-#   - 按 *-combined-efi.img.gz 资产精确匹配 R86S 发行版（兼容 r86s-v*，不与 OpenF50 v* 混淆）
+#   - 自动读取 /etc/twrt-device（设备 ID / Release 前缀 / 镜像后缀），安全适配 R86S 及任意新增设备
+#   - 优先通过 github.com/releases.atom + expanded_assets 发现版本（免共享代理 IP 60次/小时 API 限流）
 #   - 强制拉取并校验 Release 中的 sha256sums，哈希不匹配立即中止并清理损坏镜像
 # 用法:
 #   twrt-upgrade --check      # 仅检查当前版本与云端最新版本
@@ -13,12 +13,21 @@
 set -eu
 
 REPO="sadpig/Twrt"
+TWRT_DEVICE_ID="r86s"
+TWRT_RELEASE_PREFIX="r86s-v"
+TWRT_ASSET_SUFFIX="combined-efi.img.gz"
+
+if [ -f /etc/twrt-device ]; then
+	# shellcheck source=/dev/null
+	. /etc/twrt-device 2>/dev/null || true
+fi
+
 ATOM_URL="https://github.com/${REPO}/releases.atom"
 API_URL="https://api.github.com/repos/${REPO}/releases?per_page=30"
 TMP_ATOM="/tmp/twrt-releases.atom"
 TMP_JSON="/tmp/twrt-releases.json"
 TMP_SUMS="/tmp/twrt-sha256sums"
-TMP_IMG="/tmp/twrt-latest-efi.img.gz"
+TMP_IMG="/tmp/twrt-latest-${TWRT_DEVICE_ID}.img.gz"
 
 MODE="upgrade"
 DO_BACKUP=0
@@ -54,19 +63,27 @@ download_large() {
 		wget -T 600 -O "$2" "$1"
 }
 
-echo "==> 正在检查 ${REPO} 最新 R86S (x86_64) 固件版本..."
+echo "==> 正在检查 ${REPO} 设备 [${TWRT_DEVICE_ID}] 最新正式固件版本 (前缀=${TWRT_RELEASE_PREFIX}, 后缀=${TWRT_ASSET_SUFFIX})..."
 TAG_NAME=""
 DL_URL=""
 SUMS_URL=""
 IMG_NAME=""
 
-# 1. 免 API 限流路径: 解析 releases.atom 与 expanded_assets，匹配包含 combined-efi.img.gz 的最新 R86S Release
+# 转义后缀中的正则点号用于 grep 精确匹配
+SUFFIX_RE="$(printf '%s' "$TWRT_ASSET_SUFFIX" | sed 's/\./\\./g')"
+
+# 1. 免 API 限流路径: 解析 releases.atom 与 expanded_assets，严格匹配本设备前缀与后缀（跳过 -pre 灰度版）
 if fetch_to "$ATOM_URL" "$TMP_ATOM"; then
 	TAGS="$(grep -oE '/releases/tag/[^"<> ]+' "$TMP_ATOM" | sed 's#^/releases/tag/##' | awk '!seen[$0]++')"
 	for t in $TAGS; do
+		case "$t" in
+			*-pre|*-pre-*) continue ;;
+			"${TWRT_RELEASE_PREFIX}"*) ;;
+			*) continue ;;
+		esac
 		assets_html="$(curl -fsSL --connect-timeout 10 --max-time 25 "https://github.com/${REPO}/releases/expanded_assets/${t}" 2>/dev/null || \
 			wget -qO- -T 25 "https://github.com/${REPO}/releases/expanded_assets/${t}" 2>/dev/null || true)"
-		asset_path="$(printf '%s\n' "$assets_html" | grep -oE "/${REPO}/releases/download/[^\"<> ]+combined-efi\.img\.gz" | head -n 1 || true)"
+		asset_path="$(printf '%s\n' "$assets_html" | grep -oE "/${REPO}/releases/download/[^\"<> ]+${SUFFIX_RE}" | head -n 1 || true)"
 		if [ -n "$asset_path" ]; then
 			TAG_NAME="$t"
 			DL_URL="https://github.com${asset_path}"
@@ -80,18 +97,21 @@ fi
 
 # 2. 兜底路径: GitHub Releases API
 if [ -z "$DL_URL" ] && fetch_to "$API_URL" "$TMP_JSON"; then
-	REL_INFO="$(TWRT_REL_JSON="$TMP_JSON" lua -e '
+	REL_INFO="$(TWRT_REL_JSON="$TMP_JSON" TWRT_PREF="$TWRT_RELEASE_PREFIX" TWRT_SUF="$TWRT_ASSET_SUFFIX" lua -e '
 	local jsonc = require("luci.jsonc")
 	local f = assert(io.open(os.getenv("TWRT_REL_JSON"), "r"))
 	local data = jsonc.parse(f:read("*a"))
 	f:close()
+	local pref = os.getenv("TWRT_PREF") or ""
+	local suf = os.getenv("TWRT_SUF") or ""
 	if type(data) ~= "table" then os.exit(0) end
 	for _, rel in ipairs(data) do
-		if type(rel) == "table" and not rel.draft and not rel.prerelease and type(rel.assets) == "table" then
+		local tag = type(rel) == "table" and rel.tag_name or ""
+		if type(rel) == "table" and not rel.draft and not rel.prerelease and tag:sub(1, #pref) == pref and type(rel.assets) == "table" then
 			local img_name, img_url, sums_url = "", "", ""
 			for _, a in ipairs(rel.assets) do
 				if type(a) == "table" and type(a.name) == "string" then
-					if a.name:match("combined%-efi%.img%.gz$") then
+					if a.name:sub(-#suf) == suf then
 						img_name = a.name
 						img_url = a.browser_download_url or ""
 					elseif a.name == "sha256sums" then
@@ -100,7 +120,7 @@ if [ -z "$DL_URL" ] && fetch_to "$API_URL" "$TMP_JSON"; then
 				end
 			end
 			if img_url ~= "" then
-				print((rel.tag_name or "") .. "\t" .. img_name .. "\t" .. img_url .. "\t" .. sums_url)
+				print(tag .. "\t" .. img_name .. "\t" .. img_url .. "\t" .. sums_url)
 				os.exit(0)
 			end
 		end
@@ -113,7 +133,7 @@ if [ -z "$DL_URL" ] && fetch_to "$API_URL" "$TMP_JSON"; then
 fi
 
 if [ -z "$TAG_NAME" ]; then
-	echo "错误: 无法获取 ${REPO} 最新 R86S 发行版信息，请检查网络连接。" >&2
+	echo "错误: 无法获取 ${REPO} 设备 [${TWRT_DEVICE_ID}] 最新发行版信息，请检查网络连接。" >&2
 	exit 1
 fi
 
@@ -128,7 +148,7 @@ if [ "$MODE" = "check" ]; then
 fi
 
 if [ -z "$DL_URL" ]; then
-	echo "错误: 未在 ${REPO} Releases 中找到 *-combined-efi.img.gz 固件资产。" >&2
+	echo "错误: 未在 ${REPO} Releases 中找到匹配 *${TWRT_ASSET_SUFFIX} 的固件资产。" >&2
 	exit 1
 fi
 

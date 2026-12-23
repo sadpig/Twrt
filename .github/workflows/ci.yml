@@ -17,16 +17,16 @@ jobs:
     name: Repo Structure, Shared PassWall & Core Tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - name: Install shell & test tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq dash busybox jq lz4 zip unzip cpio >/dev/null
+          sudo apt-get install -y -qq dash busybox jq lz4 zip unzip cpio shellcheck >/dev/null
           python3 -m pip install -q lz4 || python3 -m pip install -q --break-system-packages lz4
-      - name: Run unified repo checks (devices.json + syntax + OpenF50 core & web tests)
+      - name: Run unified repo checks (devices.json + syntax + ShellCheck + OpenF50 core & web tests)
         env:
           OPENF50_TEST_SHELLS: dash,bash,busybox sh,sh
         run: ./scripts/check-repo.sh
@@ -38,7 +38,7 @@ jobs:
       run:
         working-directory: devices/openf50
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Installer i18n check
         shell: bash
         run: python tools/check-i18n.py

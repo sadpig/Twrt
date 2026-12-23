@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 #====================================================================
-# Twrt 上游版本追踪与 PassWall 上游缺陷状态检测脚本 (scripts/sync-upstream.sh)
+# Twrt 全栈上游雷达与 PassWall 上游缺陷检测脚本 (scripts/sync-upstream.sh)
 # 功能 (纯只读查询，不修改本地文件):
-#   1. 追踪官方 OpenWrt (openwrt/openwrt) 当前分支提交、最新 25.12.x 正式版及新一代大版本分支 (为 Phase 4 准备)
-#   2. 追踪官方 PassWall (Openwrt-Passwall) 最新组件版本，并检测上游是否仍存在 twrt-passwall-fix 所修补的缺陷
-#   3. 追踪官方 Vantage 主题 (anothaDev/luci-theme-vantage) 与上游 mu300-linux (dikeckaan/mu300-linux) 最新发行版
+#   1. 追踪官方 OpenWrt (openwrt/openwrt) 当前分支提交、最新维护小版与新一代大版本分支
+#   2. 追踪官方 PassWall (Openwrt-Passwall) 最新组件、SourceForge 25.12 APK 镜像版本与上游 Bug 状态
+#   3. 追踪官方 Vantage / Aurora 主题、Golang 27.x 工具链与上游 mu300-linux 动态
 #   4. 汇总 sadpig/Twrt 当前各设备最新 Release 版本
 # 用法:
 #   ./scripts/sync-upstream.sh [--json]
@@ -28,7 +28,8 @@ json_mode = sys.argv[2] == "1"
 cfg = json.loads((root / "devices.json").read_text(encoding="utf-8"))
 up = cfg.get("upstream", {})
 cur_branch = up.get("branch", "openwrt-25.12")
-cur_rootfs = up.get("rootfs_release", "25.12.5")
+cur_rootfs = up.get("rootfs_release", "25.12.7")
+series = cur_branch.replace("openwrt-", "")
 
 def gh_api(path):
     try:
@@ -58,7 +59,7 @@ def fetch_text(url):
 report = {
     "openwrt": {"current_branch": cur_branch, "current_rootfs_release": cur_rootfs},
     "passwall": {},
-    "vantage": {},
+    "themes_and_tools": {},
     "mu300_linux": {},
     "twrt_releases": {},
 }
@@ -75,18 +76,17 @@ if isinstance(branches, list):
         [b["name"] for b in branches if re.fullmatch(r"openwrt-\d+\.\d+", b.get("name", ""))]
     )
     report["openwrt"]["release_branches"] = rel_branches[-4:]
-    newer = [b for b in rel_branches if b > cur_branch]
-    report["openwrt"]["newer_major_branches"] = newer
+    report["openwrt"]["newer_major_branches"] = [b for b in rel_branches if b > cur_branch]
 
 tags = gh_api("repos/openwrt/openwrt/tags?per_page=50")
 if isinstance(tags, list):
-    prefix = "v" + cur_branch.replace("openwrt-", "") + "."
+    prefix = f"v{series}."
     series_tags = [t["name"] for t in tags if t.get("name", "").startswith(prefix) and "-rc" not in t["name"]]
     if series_tags:
         report["openwrt"]["latest_series_tag"] = series_tags[0]
         report["openwrt"]["rootfs_update_available"] = (series_tags[0].lstrip("v") != cur_rootfs)
 
-# 2. Official PassWall versions + live upstream bug check
+# 2. Official PassWall versions + SourceForge APK mirror lag + live upstream bug check
 pw_mk = fetch_text("https://raw.githubusercontent.com/Openwrt-Passwall/openwrt-passwall/main/luci-app-passwall/Makefile")
 m = re.search(r"^PKG_VERSION:=(.+)$", pw_mk, re.M)
 report["passwall"]["luci_app_passwall"] = m.group(1).strip() if m else "unknown"
@@ -96,6 +96,10 @@ for pkg in ("xray-core", "sing-box", "hysteria"):
     m = re.search(r"^PKG_VERSION:=(.+)$", mk, re.M)
     report["passwall"][pkg] = m.group(1).strip() if m else "unknown"
 
+sf_html = fetch_text(f"https://sourceforge.net/projects/openwrt-passwall-build/files/releases/packages-{series}/aarch64_generic/passwall_luci/")
+sf_m = re.search(r"luci-app-passwall-([0-9][^\"'<> ]+)\.apk", sf_html)
+report["passwall"]["sf_apk_mirror_ver"] = sf_m.group(1) if sf_m else "unknown"
+
 util_hy2 = fetch_text("https://raw.githubusercontent.com/Openwrt-Passwall/openwrt-passwall/main/luci-app-passwall/luasrc/passwall/util_hysteria2.lua")
 util_xray = fetch_text("https://raw.githubusercontent.com/Openwrt-Passwall/openwrt-passwall/main/luci-app-passwall/luasrc/passwall/util_xray.lua")
 report["passwall"]["upstream_bugs_still_present"] = {
@@ -104,17 +108,27 @@ report["passwall"]["upstream_bugs_still_present"] = {
     "xray_bootstrap_missing_skipFallback": ('new_dns_server.tag = "dns-in-bootstrap"' in util_xray and "skipFallback" not in util_xray) if util_xray else None,
 }
 
-# 3. Official Vantage theme
+# 3. Themes (Vantage / Aurora) & Golang toolchain
 vrel = gh_api("repos/anothaDev/luci-theme-vantage/releases/latest")
 if isinstance(vrel, dict):
-    report["vantage"]["latest_tag"] = vrel.get("tag_name", "unknown")
-    report["vantage"]["published_at"] = (vrel.get("published_at") or "")[:10]
+    report["themes_and_tools"]["vantage"] = f"{vrel.get('tag_name','?')} ({(vrel.get('published_at') or '')[:10]})"
+
+arel = gh_api("repos/eamonxg/luci-theme-aurora/releases/latest")
+if isinstance(arel, dict):
+    report["themes_and_tools"]["aurora"] = f"{arel.get('tag_name','?')} ({(arel.get('published_at') or '')[:10]})"
+
+go_repo = gh_api("repos/sbwml/packages_lang_golang")
+if isinstance(go_repo, dict):
+    report["themes_and_tools"]["golang"] = f"{go_repo.get('default_branch','?')} (pushed {(go_repo.get('pushed_at') or '')[:10]})"
 
 # 4. Upstream mu300-linux (OpenF50 upstream)
 mrel = gh_api("repos/dikeckaan/mu300-linux/releases/latest")
+mrepo = gh_api("repos/dikeckaan/mu300-linux")
 if isinstance(mrel, dict):
     report["mu300_linux"]["latest_tag"] = mrel.get("tag_name", "unknown")
     report["mu300_linux"]["published_at"] = (mrel.get("published_at") or "")[:10]
+if isinstance(mrepo, dict):
+    report["mu300_linux"]["main_pushed_at"] = (mrepo.get("pushed_at") or "")[:10]
 
 # 5. Current sadpig/Twrt Releases per registered device
 trels = gh_api("repos/sadpig/Twrt/releases?per_page=30")
@@ -138,7 +152,7 @@ if json_mode:
     sys.exit(0)
 
 print("====================================================================")
-print(" Twrt 上游组件与双端 Release 同步状态报告")
+print(" Twrt 全栈上游组件与双端 Release 同步状态报告")
 print("====================================================================")
 ow = report["openwrt"]
 print(f"[1] 官方 OpenWrt ({up.get('repo')})")
@@ -147,20 +161,23 @@ print(f"    RootFS 基线  : v{ow['current_rootfs_release']}  |  官方同系最
       + ("  <-- 可升级!" if ow.get("rootfs_update_available") else "  (已是最新)"))
 print(f"    近期官方分支 : {', '.join(ow.get('release_branches', []))}")
 if ow.get("newer_major_branches"):
-    print(f"    发现新大版本 : {', '.join(ow['newer_major_branches'])}  (可规划 Phase 4 跨代演进)")
+    print(f"    发现新大版本 : {', '.join(ow['newer_major_branches'])}  (可用 prerelease 灰度试编)")
 else:
     print("    新大版本分支 : 暂无更新大版本（当前 25.12 即最新稳定分支）")
 
 pw = report["passwall"]
 print("\n[2] 官方 PassWall (Openwrt-Passwall)")
-print(f"    luci-app-passwall : {pw.get('luci_app_passwall')}  |  xray-core: {pw.get('xray-core')}  |  sing-box: {pw.get('sing-box')}  |  hysteria: {pw.get('hysteria')}")
+print(f"    GitHub 最新  : luci-app-passwall {pw.get('luci_app_passwall')}  |  xray-core: {pw.get('xray-core')}  |  sing-box: {pw.get('sing-box')}  |  hysteria: {pw.get('hysteria')}")
+print(f"    SF 25.12 源  : luci-app-passwall {pw.get('sf_apk_mirror_ver')}  (Twrt 构建与 twrt-pkg-upgrade 自动追平 GitHub 最新版)")
 bugs = pw.get("upstream_bugs_still_present", {})
 still_needed = [k for k, v in bugs.items() if v is True]
 print(f"    twrt-passwall-fix : {'仍需保留 (' + ', '.join(still_needed) + ')' if still_needed else '上游已修复检测项（请复核）'}")
 
-print("\n[3] 官方 Vantage & OpenF50 上游")
-print(f"    luci-theme-vantage : {report['vantage'].get('latest_tag','?')} ({report['vantage'].get('published_at','?')})")
-print(f"    mu300-linux 上游   : {report['mu300_linux'].get('latest_tag','?')} ({report['mu300_linux'].get('published_at','?')})")
+tt = report["themes_and_tools"]
+print("\n[3] 主题、工具链与 OpenF50 上游")
+print(f"    Vantage 主题 : {tt.get('vantage','?')}  |  Aurora 主题: {tt.get('aurora','?')}")
+print(f"    Golang 工具链: {tt.get('golang','?')}")
+print(f"    mu300-linux  : Release {report['mu300_linux'].get('latest_tag','?')} ({report['mu300_linux'].get('published_at','?')})  |  main 最新提交: {report['mu300_linux'].get('main_pushed_at','?')}")
 
 print("\n[4] sadpig/Twrt 当前各设备最新云端 Release")
 for did, info in report["twrt_releases"].items():

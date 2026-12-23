@@ -68,12 +68,22 @@ git_clone_path() {
 export -f git_clone_path
 
 apply_patches_from() {
-	local pdir="$1"
+	local pdir="$1" p
 	[ -d "$pdir" ] || return 0
-	find "$pdir" -maxdepth 1 -type f -name '*.revert.patch' -print0 2>/dev/null | sort -z | \
-		xargs -I % -t -0 -n 1 sh -c "patch -d './' -R --no-backup-if-mismatch -p1 -F 1 -i '%'" || true
-	find "$pdir" -maxdepth 1 -type f -name '*.patch' ! -name '*.revert.patch' ! -name '*.bin.patch' -print0 2>/dev/null | sort -z | \
-		xargs -I % -t -0 -n 1 sh -c "patch -d './' --no-backup-if-mismatch -p1 -F 1 -i '%'" || true
+	while IFS= read -r -d '' p; do
+		if patch -d './' -R --dry-run -s -p1 -i "$p" >/dev/null 2>&1; then
+			echo "==> 应用回滚补丁: $(basename "$p")"
+			patch -d './' -R --no-backup-if-mismatch -p1 -F 1 -i "$p"
+		fi
+	done < <(find "$pdir" -maxdepth 1 -type f -name '*.revert.patch' -print0 2>/dev/null | sort -z)
+	while IFS= read -r -d '' p; do
+		if patch -d './' -R --dry-run -s -p1 -i "$p" >/dev/null 2>&1; then
+			echo "==> 跳过已应用的补丁: $(basename "$p")"
+		else
+			echo "==> 应用补丁: $(basename "$p")"
+			patch -d './' --no-backup-if-mismatch -p1 -F 1 -i "$p"
+		fi
+	done < <(find "$pdir" -maxdepth 1 -type f -name '*.patch' ! -name '*.revert.patch' ! -name '*.bin.patch' -print0 2>/dev/null | sort -z)
 }
 
 cmd_clone() {
@@ -119,6 +129,22 @@ cmd_prepare() {
 	cp -f "${SHARED_PW_DIR}/twrt-passwall-fix" "${OPENWRT_DIR}/package/base-files/files/usr/sbin/twrt-passwall-fix"
 	cp -f "${SHARED_PW_DIR}/twrt-passwall-fix.init" "${OPENWRT_DIR}/package/base-files/files/etc/init.d/twrt-passwall-fix"
 	cp -f "${SHARED_PW_DIR}/passwall-defaults.sh" "${OPENWRT_DIR}/package/base-files/files/usr/lib/twrt/passwall-defaults.sh"
+
+	# 写入多设备 OTA 身份元数据 /etc/twrt-device（供 twrt-upgrade 精确匹配本设备 Release）
+	if [ -f "${ROOT_DIR}/devices.json" ] && command -v python3 >/dev/null 2>&1; then
+		python3 - "${ROOT_DIR}/devices.json" "${DEVICE_ID}" "${OPENWRT_DIR}/package/base-files/files/etc/twrt-device" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+for d in data["devices"]:
+    if d["id"] == sys.argv[2]:
+        suf = d.get("asset_pattern", "*-combined-efi.img.gz").lstrip("*-")
+        with open(sys.argv[3], "w", encoding="utf-8") as f:
+            f.write(f"TWRT_DEVICE_ID='{d['id']}'\n")
+            f.write(f"TWRT_RELEASE_PREFIX='{d.get('release_prefix', d['id'] + '-v')}'\n")
+            f.write(f"TWRT_ASSET_SUFFIX='{suf}'\n")
+        break
+PY
+	fi
 
 	if [ -d "${DEVICE_DIR}/files" ]; then
 		cp -Rf "${DEVICE_DIR}/files/." "${OPENWRT_DIR}/package/base-files/files/"
