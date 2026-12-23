@@ -1,5 +1,11 @@
 {
   "repo": "sadpig/Twrt",
+  "upstream": {
+    "name": "OpenWrt",
+    "repo": "https://github.com/openwrt/openwrt",
+    "branch": "openwrt-25.12",
+    "rootfs_release": "25.12.5"
+  },
   "devices": [
     {
       "id": "r86s",

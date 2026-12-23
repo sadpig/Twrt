@@ -15,6 +15,8 @@ from pathlib import Path
 root = Path(".")
 data = json.loads((root / "devices.json").read_text(encoding="utf-8"))
 assert data.get("repo") == "sadpig/Twrt", "repo must be sadpig/Twrt"
+up = data.get("upstream") or {}
+assert up.get("repo") == "https://github.com/openwrt/openwrt", "upstream repo must be https://github.com/openwrt/openwrt"
 devices = data.get("devices")
 assert isinstance(devices, list) and devices, "devices list cannot be empty"
 seen = set()
@@ -66,6 +68,7 @@ echo "==> [3/4] 校验 OpenF50 核心静态与安全单元测试..."
 		test_static \
 		test_magisk_zip \
 		test_web_installer \
+		test_early_dhcp \
 		test_openf50cell.Relay.test_first_boot_selects_relay \
 		test_openf50cell.Relay.test_an_update_keeps_the_users_choices_and_still_removes_ndp_relay
 )

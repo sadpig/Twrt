@@ -1,7 +1,9 @@
-# Twrt — 易扩展多设备 OpenWrt 统一固件仓库
+# Twrt — 基于官方 OpenWrt 扩展的多设备固件项目
 
-**Twrt** (`sadpig/Twrt`) 是一个面向多硬件平台的 OpenWrt 定制固件单仓库（Monorepo）。  
-所有设备由根目录 **`devices.json`** 统一注册管理，共享 **`shared/passwall/`** 唯一一份 PassWall 自愈与分流基线；**每次代码或配置更新推送至 `main` 分支时，GitHub Actions 会自动同步编译并发布全部已启用设备的最新固件**。
+**Twrt** (`sadpig/Twrt`) 基于官方 **[OpenWrt (`https://github.com/openwrt/openwrt`)](https://github.com/openwrt/openwrt)** 进行模块化扩展，采用“**不维护官方源码分叉、以外挂扩展层动态注入**”的架构，统一支持多硬件平台：
+- **上游基线**：官方 [OpenWrt](https://github.com/openwrt/openwrt)（源码构建分支 `openwrt-25.12` / Linux 6.12 LTS；ARM64 rootfs 基线 `25.12.5`）。
+- **扩展方式**：根目录 **`devices.json`** 注册全部支持设备，**`shared/`** 存放跨设备公共扩展层（如 PassWall 自愈与国内直连分流基线），**`devices/<id>/`** 隔离各硬件驱动与专属补丁。
+- **同步发布**：每次代码或配置更新推送至 `main` 分支时，GitHub Actions 会按 `devices.json` 自动同步编译并发布全部已启用设备的最新固件。
 
 ---
 

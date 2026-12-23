@@ -2,7 +2,8 @@
 
 ## 项目定位
 
-本仓库是 **Twrt** (`sadpig/Twrt`) 易扩展多设备 OpenWrt 固件 Monorepo。所有支持设备在根目录 **`devices.json`** 注册，共享 **`shared/passwall/`** 唯一一份 PassWall 自愈与分流基线；每次更新推送至 `main` 时，`.github/workflows/release-all.yml` 会按 `devices.json` 同步编译并发布全部已启用设备。
+本仓库是 **Twrt** (`sadpig/Twrt`) —— 基于官方 **[OpenWrt (`https://github.com/openwrt/openwrt`)](https://github.com/openwrt/openwrt)** 进行模块化扩展的多设备固件项目。
+项目不直接 fork 维护庞大的 OpenWrt 源码树，而是在构建期/装配期向官方 OpenWrt 动态注入 `shared/` 共享扩展层与 `devices/<id>/` 设备适配层；所有支持设备在根目录 **`devices.json`** 注册，每次更新推送至 `main` 时，`.github/workflows/release-all.yml` 会按 `devices.json` 同步编译并发布全部已启用设备。
 
 ## 目录与模块说明
 

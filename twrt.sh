@@ -22,7 +22,8 @@ cmd_list() {
 	python3 - "${ROOT_DIR}/devices.json" <<'PY'
 import json, sys
 data = json.load(open(sys.argv[1], encoding="utf-8"))
-print(f"Twrt 仓库: {data['repo']}\n")
+up = data.get("upstream", {})
+print(f"Twrt 仓库: {data['repo']}  (上游官方 OpenWrt: {up.get('repo', 'https://github.com/openwrt/openwrt')} @ {up.get('branch', 'openwrt-25.12')})\n")
 print(f"{'ID':<12} {'架构':<10} {'构建引擎':<16} {'默认IP':<15} {'Release前缀':<12} {'状态':<6} 设备名称")
 print("-" * 92)
 for d in data["devices"]:

@@ -1,6 +1,6 @@
 # Twrt R86S (`x86_64`)
 
-本目录包含 **R86S (`x86_64`)** 软路由的硬件驱动、内核编译优化、网口拓扑补丁与多队列网卡调优脚本。
+本目录是 **Twrt** 基于官方 **[OpenWrt (`https://github.com/openwrt/openwrt`, `openwrt-25.12`)](https://github.com/openwrt/openwrt)** 面向 **R86S (`x86_64`)** 软路由的设备扩展层，包含硬件驱动、`-O2` 编译优化、5 网口拓扑补丁与多队列网卡调优脚本。
 
 ## 硬件与网络预设
 

@@ -9,9 +9,11 @@ on:
     branches: [main]
     paths-ignore:
       - '**/*.md'
+      - '.github/workflows/ci.yml'
       - 'devices/openf50/docs/**'
       - 'devices/openf50/wiki/**'
       - 'devices/openf50/site/**'
+      - 'devices/openf50/tests/**'
   schedule:
     - cron: '0 20 * * 0'
   workflow_dispatch:
