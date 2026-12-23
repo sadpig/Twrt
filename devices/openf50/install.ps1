@@ -980,7 +980,7 @@ if ($dirty -gt 0 -and (Ask (T 'Type overwrite to use this region anyway') 'no') 
 
 Say (T 'What should be installed?')
 Write-Host ('  ' + (T '1) Ubuntu LTS: 24.04 or 26.04, asked next (full distribution, apt, ~500 MiB RAM in use)'))
-Write-Host ('  ' + (T '2) OpenWrt {1} (router, LuCI web UI, ~140 MiB RAM in use)' '25.12.5'))
+Write-Host ('  ' + (T '2) OpenWrt {1} (router, LuCI web UI, ~140 MiB RAM in use)' '25.12.7'))
 Write-Host ('  ' + (T '3) both (switch later with: openf50-os ubuntu|openwrt)'))
 if ($SIZE -lt $NEED_BOTH) {
     $fits = if ($SIZE -ge $NEED_UBUNTU) { T 'one system fits, not both' } else { T 'only OpenWrt fits' }
@@ -998,8 +998,8 @@ if ($OSES -contains 'openwrt') {
     $owAnswer = ''
     if (-not $owPreset) {
         Say (T 'Which OpenWrt?')
-        Write-Host ('  ' + (T '1) OpenWrt {1}: the standard LuCI web interface' '25.12.5'))
-        Write-Host ('  ' + (T '2) OpenWrt {1} with the OPENF50 control panel: dashboard, cellular locks, SMS, AT terminal, USB modes (by kanoqwq)' '25.12.5'))
+        Write-Host ('  ' + (T '1) OpenWrt {1}: the standard LuCI web interface' '25.12.7'))
+        Write-Host ('  ' + (T '2) OpenWrt {1} with the OPENF50 control panel: dashboard, cellular locks, SMS, AT terminal, USB modes (by kanoqwq)' '25.12.7'))
         $owAnswer = Ask (T 'Choice') '1'
     }
     try { $OSES = @(ChooseOpenWrt $OSES $owPreset $owAnswer) } catch { Die (T 'invalid choice') }

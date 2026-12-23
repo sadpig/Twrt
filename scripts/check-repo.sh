@@ -44,6 +44,7 @@ bash -n \
 	scripts/build-openwrt-source.sh \
 	scripts/build-openwrt-imagebuilder.sh \
 	scripts/sync-upstream.sh \
+	scripts/bump-upstream.sh \
 	scripts/check-repo.sh \
 	shared/openwrt-common/diy.sh \
 	devices/r86s/diy.sh \

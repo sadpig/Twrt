@@ -1,7 +1,7 @@
 # Twrt — 基于官方 OpenWrt 扩展的多设备固件项目
 
 **Twrt** (`sadpig/Twrt`) 基于官方 **[OpenWrt (`https://github.com/openwrt/openwrt`)](https://github.com/openwrt/openwrt)** 进行模块化扩展，采用“**不维护官方源码分叉、以外挂扩展层动态注入**”的架构，统一支持多硬件平台：
-- **上游基线**：官方 [OpenWrt](https://github.com/openwrt/openwrt)（源码构建分支 `openwrt-25.12` / Linux 6.12 LTS；ARM64 rootfs 基线 `25.12.5`）。
+- **上游基线**：官方 [OpenWrt](https://github.com/openwrt/openwrt)（源码构建分支 `openwrt-25.12` / Linux 6.12 LTS；ARM64 RootFS & ImageBuilder 基线 `25.12.7`，统一由 `devices.json` 单点控制）。
 - **扩展方式**：根目录 **`devices.json`** 注册全部支持设备，**`shared/`** 存放跨设备公共扩展层（如 PassWall 自愈与国内直连分流基线），**`devices/<id>/`** 隔离各硬件驱动与专属补丁。
 - **同步发布**：每次代码或配置更新推送至 `main` 分支时，GitHub Actions 会按 `devices.json` 自动同步编译并发布全部已启用设备的最新固件。
 
@@ -12,7 +12,7 @@
 | 设备 ID | 适用硬件 | 架构 | 包管理 | 构建引擎 | 默认管理 IP | Release 标签规则 | 详细说明 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **`r86s`** | R86S 软路由（N5105 + 双 10G `mlx4` + 双 2.5G `igc` + 1G `igb`） | `x86_64` | **`apk`** | `openwrt-source` (纯官方 OpenWrt 25.12 源码编译) | `192.168.11.1/24` (`root`/`root`) | `r86s-vYYYY.MM.DD` | [`devices/r86s/README.md`](devices/r86s/README.md) |
-| **`openf50`** | ZTE F50 / MU300 / U30 Air / V50 随身 Wi-Fi（Unisoc UMS9620） | `aarch64` | **`apk`** | `openf50-rootfs` (官方 OpenWrt 25.12.5 + 5.4/6.18/7.2 多内核 + Magisk) | `192.168.77.1` / `78.1` / `79.1` | `vYYYY.MM.DD` (`Latest`) | [`devices/openf50/README.md`](devices/openf50/README.md) |
+| **`openf50`** | ZTE F50 / MU300 / U30 Air / V50 随身 Wi-Fi（Unisoc UMS9620） | `aarch64` | **`apk`** | `openf50-rootfs` (官方 OpenWrt 25.12.7 + 5.4/6.18/7.2 多内核 + Magisk) | `192.168.77.1` / `78.1` / `79.1` | `vYYYY.MM.DD` (`Latest`) | [`devices/openf50/README.md`](devices/openf50/README.md) |
 
 ---
 
@@ -47,11 +47,13 @@ Twrt/
 │   ├── build-openwrt-source.sh      #   标准 OpenWrt 源码编译通用引擎（支持 devices/<id>/ 任意设备）
 │   ├── build-openwrt-imagebuilder.sh#   官方 OpenWrt 25.12 APK ImageBuilder 3 分钟极速构建引擎
 │   ├── sync-upstream.sh             #   官方 OpenWrt / PassWall / Vantage / mu300-linux 上游追踪与缺陷检测
+│   ├── bump-upstream.sh             #   单点校验并升级官方 OpenWrt 上游分支或小版本
 │   └── check-repo.sh                #   全仓库结构、脚本语法与单元测试一键校验
 │
 └── .github/workflows/               # 精简清晰的全绿工作流
     ├── ci.yml                       #   每次 Push/PR 自动运行：注册表校验 + 全脚本语法检查 + OpenF50 全量单元测试
-    ├── release-all.yml              #   ★ 每次更新自动同步编译 ALL 设备（OpenWrt 源码矩阵 + OpenF50 多内核 rootfs）
+    ├── release-all.yml              #   ★ 全设备同步编译发布（支持 stable 正式版 & prerelease 跨版本灰度试编）
+    ├── upstream-watch.yml           #   每周自动巡检官方 OpenWrt 新版本与 PassWall 缺陷修复雷达
     ├── openf50-magisk.yml           #   OpenF50 Release 发布后自动打包并挂载 Magisk 安装包
     └── openf50-pages.yml            #   手动部署 OpenF50 网页安装器到 GitHub Pages
 ```
@@ -119,3 +121,23 @@ Twrt/
 3. **注册设备**：在根目录 `devices.json` 的 `devices` 数组中追加一条记录（`"release_prefix": "<device_id>-v"`, `"enabled": true`）
 
 运行 `./twrt.sh check` 通过并推送至 `main` 后，`release-all.yml` 将在每次更新时自动将该设备与其他设备同步并行编译并发布独立 Release。
+
+---
+
+## 六、 官方 OpenWrt 大/小版本平滑演进流程
+
+当 `./twrt.sh sync-upstream` 或每周 `upstream-watch.yml` 检测到官方 OpenWrt 发布新维护小版（如 `25.12.x`）或新一代大版本分支（如 `openwrt-26.xx`）时，可按标准 **灰度 → 实测 → 晋升** 流程零风险跨代升级：
+
+1. **云端零侵入灰度试编（不改动 `main` 分支，不影响设备端正式 OTA）**：
+   ```bash
+   gh workflow run release-all.yml --repo sadpig/Twrt \
+     -f device=all -f channel=prerelease \
+     -f upstream_branch_override=openwrt-26.xx \
+     -f upstream_rootfs_override=26.xx.0
+   ```
+2. **实机验证通过后单点升级仓库基线并晋升正式版**：
+   ```bash
+   ./twrt.sh bump-upstream --branch openwrt-26.xx --rootfs 26.xx.0 --apply
+   ./twrt.sh check
+   ./twrt.sh promote <prerelease_tag>
+   ```

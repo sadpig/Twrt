@@ -26,7 +26,11 @@ TOP=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 case $NAME in
     lang)
-        IMG=openf50-openwrt-base:${OPENF50_WRT_VER:-25.12.5}
+        _tw_ver=""
+        if [ -z "${OPENF50_WRT_VER:-}" ] && [ -f "$TOP/../../devices.json" ] && command -v python3 >/dev/null 2>&1; then
+            _tw_ver=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("upstream",{}).get("rootfs_release",""))' "$TOP/../../devices.json" 2>/dev/null || true)
+        fi
+        IMG=openf50-openwrt-base:${OPENF50_WRT_VER:-${_tw_ver:-25.12.7}}
         docker image inspect "$IMG" >/dev/null 2>&1 || {
             echo "$IMG missing: openwrt/build-rootfs.sh imports it (build an OpenWrt image first)" >&2; exit 1; }
         mkdir -p "$tmp/x/i18n" "$tmp/feed"

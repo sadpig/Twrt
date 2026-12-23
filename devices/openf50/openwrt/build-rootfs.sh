@@ -12,8 +12,12 @@
 # Optional OPENF50_SAE_APK_DIR: local hostapd-common + wpad-basic-openssl APKs from build-u30-sae.sh.
 set -eu
 FLAVOUR=${OPENF50_FLAVOUR:-openwrt}
+_TW_ROOTFS_VER=""
+if [ -z "${OPENF50_WRT_VER:-}" ] && [ -f "$(cd "$(dirname "$0")/../../.." && pwd)/devices.json" ] && command -v python3 >/dev/null 2>&1; then
+    _TW_ROOTFS_VER=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("upstream",{}).get("rootfs_release",""))' "$(cd "$(dirname "$0")/../../.." && pwd)/devices.json" 2>/dev/null || true)
+fi
 case $FLAVOUR in
-    openwrt)     VER=${OPENF50_WRT_VER:-25.12.5}; BASEURL=https://downloads.openwrt.org/releases ;;
+    openwrt)     VER=${OPENF50_WRT_VER:-${_TW_ROOTFS_VER:-25.12.7}}; BASEURL=https://downloads.openwrt.org/releases ;;
     # ImmortalWrt is an OpenWrt fork: same package manager, same layout, more drivers and LuCI apps
     immortalwrt) VER=${OPENF50_WRT_VER:-25.12.2}; BASEURL=https://downloads.immortalwrt.org/releases ;;
     *) echo "unknown flavour '$FLAVOUR' (openwrt or immortalwrt)" >&2; exit 1 ;;

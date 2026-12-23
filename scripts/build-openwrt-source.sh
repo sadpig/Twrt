@@ -21,11 +21,17 @@ if [ ! -d "${DEVICE_DIR}" ]; then
 	exit 1
 fi
 
-# 加载公共配置与设备专属元数据
+# 加载公共配置、devices.json 上游定义与设备专属元数据
 source "${COMMON_DIR}/settings.ini"
+if [ -f "${ROOT_DIR}/devices.json" ] && command -v python3 >/dev/null 2>&1; then
+	_json_branch="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("upstream",{}).get("branch",""))' "${ROOT_DIR}/devices.json" 2>/dev/null || true)"
+	[ -n "${_json_branch}" ] && REPO_BRANCH="${_json_branch}"
+fi
 if [ -f "${DEVICE_DIR}/settings.ini" ]; then
 	source "${DEVICE_DIR}/settings.ini"
 fi
+# 支持环境变量临时覆盖上游分支（用于 release-all.yml 的 prerelease 跨大版本灰度试编）
+[ -n "${TWRT_UPSTREAM_BRANCH:-}" ] && REPO_BRANCH="${TWRT_UPSTREAM_BRANCH}"
 
 export TWRT_ROOT="${ROOT_DIR}"
 export DEVICE_ID LAN_IP

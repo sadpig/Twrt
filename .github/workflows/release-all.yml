@@ -24,10 +24,24 @@ on:
         required: true
         default: 'all'
         type: string
-      openf50_prerelease:
-        description: 'OpenF50 是否发布为 prerelease'
-        type: boolean
-        default: false
+      channel:
+        description: '发布通道 (stable = 正式版，prerelease = 灰度试编，不影响设备端正式 OTA)'
+        required: true
+        default: 'stable'
+        type: choice
+        options:
+          - stable
+          - prerelease
+      upstream_branch_override:
+        description: '可选: 临时覆盖官方 OpenWrt 源码分支（如 openwrt-26.xx，配合 prerelease 进行跨大版本灰度试编）'
+        required: false
+        default: ''
+        type: string
+      upstream_rootfs_override:
+        description: '可选: 临时覆盖官方 OpenWrt RootFS / ImageBuilder 版本（如 25.12.7）'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: write
@@ -83,6 +97,10 @@ jobs:
       fail-fast: false
       matrix:
         device: ${{ fromJSON(needs.plan.outputs.openwrt_devices) }}
+    env:
+      IS_PRE: ${{ inputs.channel == 'prerelease' && 'true' || 'false' }}
+      TWRT_UPSTREAM_BRANCH: ${{ inputs.upstream_branch_override || '' }}
+      TWRT_UPSTREAM_ROOTFS: ${{ inputs.upstream_rootfs_override || '' }}
     steps:
       - name: Checkout Twrt Repository
         uses: actions/checkout@v4
@@ -91,7 +109,9 @@ jobs:
 
       - name: Set Build Version
         run: |
-          echo "TAG_VERSION=${{ matrix.device.release_prefix }}$(date +'%Y.%m.%d')" >> "$GITHUB_ENV"
+          suf=""
+          [ "${IS_PRE}" = "true" ] && suf="-pre"
+          echo "TAG_VERSION=${{ matrix.device.release_prefix }}$(date +'%Y.%m.%d')${suf}" >> "$GITHUB_ENV"
           echo "BUILD_DATE=$(date +'%Y-%m-%d %H:%M:%S')" >> "$GITHUB_ENV"
 
       - name: Free Disk Space
@@ -182,8 +202,8 @@ jobs:
           name: "Twrt ${{ matrix.device.id }} ${{ env.TAG_VERSION }} (${{ matrix.device.arch }})"
           body_path: release_notes.md
           files: release_files/*
-          prerelease: false
-          make_latest: ${{ matrix.device.make_latest }}
+          prerelease: ${{ env.IS_PRE == 'true' }}
+          make_latest: ${{ env.IS_PRE == 'true' && false || matrix.device.make_latest }}
 
       - name: Clean Up Old Releases For This Device (Keep Latest 10)
         env:
@@ -205,11 +225,16 @@ jobs:
       fail-fast: false
       matrix:
         device: ${{ fromJSON(needs.plan.outputs.ib_devices) }}
+    env:
+      IS_PRE: ${{ inputs.channel == 'prerelease' && 'true' || 'false' }}
+      TWRT_UPSTREAM_ROOTFS: ${{ inputs.upstream_rootfs_override || '' }}
     steps:
       - uses: actions/checkout@v4
       - name: Set Build Version
         run: |
-          echo "TAG_VERSION=${{ matrix.device.release_prefix }}$(date +'%Y.%m.%d')" >> "$GITHUB_ENV"
+          suf=""
+          [ "${IS_PRE}" = "true" ] && suf="-pre"
+          echo "TAG_VERSION=${{ matrix.device.release_prefix }}$(date +'%Y.%m.%d')${suf}" >> "$GITHUB_ENV"
           echo "BUILD_DATE=$(date +'%Y-%m-%d %H:%M:%S')" >> "$GITHUB_ENV"
       - name: Install ImageBuilder Host Dependencies
         run: |
@@ -238,8 +263,8 @@ jobs:
           name: "Twrt ${{ matrix.device.id }} ${{ env.TAG_VERSION }} (${{ matrix.device.arch }})"
           body_path: release_notes.md
           files: release_files/*
-          prerelease: false
-          make_latest: ${{ matrix.device.make_latest }}
+          prerelease: ${{ env.IS_PRE == 'true' }}
+          make_latest: ${{ env.IS_PRE == 'true' && false || matrix.device.make_latest }}
       - name: Clean Up Old Releases For This Device (Keep Latest 10)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -263,21 +288,25 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       OPENF50_REPO: ${{ github.repository }}
+      IS_PRE: ${{ inputs.channel == 'prerelease' && 'true' || 'false' }}
+      OPENF50_WRT_VER: ${{ inputs.upstream_rootfs_override || '' }}
     steps:
       - uses: actions/checkout@v5
 
       - name: Compute Unique OpenF50 Release Tag
         working-directory: .
         run: |
-          TAG="v$(date +'%Y.%m.%d')"
+          base="v$(date +'%Y.%m.%d')"
+          [ "${IS_PRE}" = "true" ] && base="${base}-pre"
+          TAG="${base}"
           n=1
           while gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
                 [ -n "$(git ls-remote --tags origin "refs/tags/$TAG")" ]; do
             n=$((n + 1))
-            TAG="v$(date +'%Y.%m.%d')-$n"
+            TAG="${base}-${n}"
           done
           echo "TAG=$TAG" >> "$GITHUB_ENV"
-          echo "==> OpenF50 Release Tag: $TAG"
+          echo "==> OpenF50 Release Tag: $TAG (prerelease=${IS_PRE})"
 
       - name: Install Build Tools
         run: |
@@ -373,11 +402,9 @@ jobs:
           key: kernel-${{ steps.kv.outputs.kv72 }}-${{ steps.kv.outputs.treeup }}
 
       - name: Build RootFS, Audit & Publish Release
-        env:
-          INPUT_PRERELEASE: ${{ inputs.openf50_prerelease }}
         run: |
           pre=""
-          [ "$INPUT_PRERELEASE" = "true" ] && pre="--prerelease"
+          [ "${IS_PRE}" = "true" ] && pre="--prerelease"
           sudo -E git status --porcelain
           sudo -E sh tools/make-release.sh "$TAG" --publish $pre
           [ -n "$pre" ] || gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --latest

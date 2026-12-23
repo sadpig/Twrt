@@ -28,9 +28,10 @@ fi
 DEFAULT_OWRT_VER="$(python3 - "${ROOT_DIR}/devices.json" <<'PY'
 import json, sys
 data = json.load(open(sys.argv[1], encoding="utf-8"))
-print(data.get("upstream", {}).get("rootfs_release", "25.12.5"))
+print(data.get("upstream", {}).get("rootfs_release", "25.12.7"))
 PY
 )"
+[ -n "${TWRT_UPSTREAM_ROOTFS:-}" ] && DEFAULT_OWRT_VER="${TWRT_UPSTREAM_ROOTFS}"
 
 # 加载设备参数 (必填: OWRT_TARGET, OWRT_SUBTARGET, OWRT_PROFILE, PKG_ARCH)
 OWRT_VER="${DEFAULT_OWRT_VER}"

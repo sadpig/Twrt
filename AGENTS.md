@@ -8,11 +8,11 @@
 ## 目录与模块说明
 
 - `devices.json`：全设备注册表（驱动 `./twrt.sh`、`scripts/check-repo.sh` 与 `.github/workflows/release-all.yml` 动态矩阵）。
-- `twrt.sh` / `build.sh`：统一管理入口（`list` / `status` / `sync-upstream` / `check` / `build <device> [step]` / `apply-live` / `fix-passwall [IP|adb]` / `upgrade-router` / `ota [all|r86s|openf50]`）；`build.sh` 为向后兼容薄包装。
+- `twrt.sh` / `build.sh`：统一管理入口（`list` / `status` / `sync-upstream` / `bump-upstream` / `promote` / `check` / `build <device> [step]` / `apply-live` / `fix-passwall [IP|adb]` / `update-rules [all|IP|adb]` / `upgrade-router` / `ota [all|r86s|openf50]`）；`build.sh` 为向后兼容薄包装。
 - `scripts/`：
   - `scripts/build-openwrt-source.sh`：标准 OpenWrt 源码编译通用引擎（组合 `shared/openwrt-common/` + `shared/passwall/` + `devices/<id>/`）。
   - `scripts/build-openwrt-imagebuilder.sh`：官方 OpenWrt 25.12 APK ImageBuilder 3 分钟极速构建引擎。
-  - `scripts/sync-upstream.sh`：官方 OpenWrt / PassWall / Vantage / mu300-linux 上游追踪与缺陷检测工具。
+  - `scripts/sync-upstream.sh` / `scripts/bump-upstream.sh`：官方 OpenWrt / PassWall / Vantage / mu300-linux 上游追踪与单点版本升版校验工具。
   - `scripts/check-repo.sh`：全仓库结构校验、Bash/POSIX sh 语法全检与 OpenF50 核心单元测试。
 - `shared/`：
   - `shared/passwall/`：双端共享唯一真相源（`twrt-passwall-fix`、`twrt-passwall-fix.init`、`passwall-defaults.sh`）。
@@ -21,7 +21,7 @@
   - `devices/r86s/`：R86S (`x86_64`) 硬件驱动配置、`-O2` 优化、5 网口补丁与 `twrt-nic-tune` 网卡/IRQ 调优。
   - `devices/openf50/`：ZTE F50 / MU300 / U30 Air / V50 (`aarch64`) 完整内核、OpenWrt 25.12.5 rootfs（自动注入 `../../shared/passwall/`）、安装器与测试集。
   - `devices/_template/` 与 `devices/_template-imagebuilder/`：新增标准 OpenWrt 设备的即用模板目录（分别对应全源码编译与 3 分钟 ImageBuilder 极速装配）。
-- `.github/workflows/`：`ci.yml`（全检与单测）、`release-all.yml`（每次更新同步编译全设备）、`openf50-magisk.yml`（Magisk 包）、`openf50-pages.yml`（手动 Pages 部署）。
+- `.github/workflows/`：`ci.yml`（全检与单测）、`release-all.yml`（每次更新同步编译全设备 + prerelease 灰度试编）、`upstream-watch.yml`（每周上游雷达）、`openf50-magisk.yml`（Magisk 包）、`openf50-pages.yml`（手动 Pages 部署）。
 
 ## 维护规范
 

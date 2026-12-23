@@ -4,7 +4,7 @@
     "name": "OpenWrt",
     "repo": "https://github.com/openwrt/openwrt",
     "branch": "openwrt-25.12",
-    "rootfs_release": "25.12.5"
+    "rootfs_release": "25.12.7"
   },
   "devices": [
     {

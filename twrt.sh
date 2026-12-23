@@ -7,6 +7,8 @@
 #   ./twrt.sh list                                         # 列出所有支持设备、包管理器与构建引擎
 #   ./twrt.sh status [r86s_ip]                             # 一键巡检全部在线设备状态（R86S + OpenF50/U30 Air）
 #   ./twrt.sh sync-upstream [--json]                       # 追踪官方 OpenWrt / PassWall / Vantage / mu300-linux 上游更新与补丁状态
+#   ./twrt.sh bump-upstream [--branch X] [--rootfs Y] [--apply] # 校验并单点升级官方 OpenWrt 上游分支/小版本
+#   ./twrt.sh promote <tag>                                # 将验证通过的 prerelease 灰度版本晋升为正式 Release
 #   ./twrt.sh check                                        # 运行全仓库结构、语法与单元测试校验
 #   ./twrt.sh build <device> [step]                        # 编译指定设备 (openwrt-source / openwrt-imagebuilder)
 #   ./twrt.sh apply-live [IP]                              # 将 Twrt 加固、R86S 网卡调优与共享 PassWall 同步到在线 R86S
@@ -545,10 +547,31 @@ cmd_update_rules() {
 	echo "==> [R86S] 规则库更新与热重载完成！"
 }
 
+cmd_promote() {
+	local tag="${1:?用法: $0 promote <release_tag>}"
+	echo "==> 正在核查 sadpig/Twrt Release: ${tag} ..."
+	gh release view "${tag}" --repo sadpig/Twrt --json tagName,isPrerelease,name >/dev/null
+	local args=(--repo sadpig/Twrt --prerelease=false)
+	case "${tag}" in
+		v[0-9]*)
+			echo "==> 识别为 OpenF50 发行版 (${tag})，晋升正式版并设为 Latest..."
+			args+=(--latest)
+			;;
+		*)
+			echo "==> 识别为单设备发行版 (${tag})，晋升正式版（不覆盖 OpenF50 Latest 指针）..."
+			args+=(--latest=false)
+			;;
+	esac
+	gh release edit "${tag}" "${args[@]}"
+	echo "==> Release ${tag} 已正式晋升发布！"
+}
+
 case "${1:-help}" in
 	list)           cmd_list ;;
 	status)         cmd_status "${2:-192.168.11.1}" ;;
 	sync-upstream)  exec "${ROOT_DIR}/scripts/sync-upstream.sh" "${2:-}" ;;
+	bump-upstream)  shift; exec "${ROOT_DIR}/scripts/bump-upstream.sh" "$@" ;;
+	promote)        cmd_promote "${2:-}" ;;
 	check)          exec "${ROOT_DIR}/scripts/check-repo.sh" ;;
 	build)          cmd_build "${2:-r86s}" "${3:-all}" ;;
 	apply-live)     cmd_apply_live "${2:-192.168.11.1}" ;;
@@ -558,7 +581,7 @@ case "${1:-help}" in
 	ota)            shift; cmd_ota "$@" ;;
 	*)
 		echo "Twrt 多设备统一管理脚本"
-		echo "用法: $0 {list|status [IP]|sync-upstream [--json]|check|build <device> [step]|apply-live [IP]|fix-passwall [IP|adb]|update-rules [all|IP|adb]|upgrade-router [IP] [IMG]|ota [all|r86s [IP]|openf50] [--check|--dry-run|--backup]}"
+		echo "用法: $0 {list|status [IP]|sync-upstream [--json]|bump-upstream [--branch X] [--rootfs Y] [--apply]|promote <tag>|check|build <device> [step]|apply-live [IP]|fix-passwall [IP|adb]|update-rules [all|IP|adb]|upgrade-router [IP] [IMG]|ota [all|r86s [IP]|openf50] [--check|--dry-run|--backup]}"
 		exit 1
 		;;
 esac

@@ -1,0 +1,28 @@
+name: Upstream Watch (OpenWrt & PassWall Radar)
+
+# 每周一上午 09:00 (CST) 自动巡检官方 OpenWrt 新大/小版本、PassWall 缺陷修复进度与 Vantage/mu300-linux 更新
+on:
+  schedule:
+    - cron: '0 1 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate Upstream Radar Report
+        run: |
+          chmod +x ./scripts/sync-upstream.sh
+          {
+            echo "## Twrt 上游版本与缺陷雷达报告"
+            echo ""
+            echo '```text'
+            ./scripts/sync-upstream.sh
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
