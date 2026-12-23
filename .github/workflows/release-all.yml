@@ -100,7 +100,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.has_openwrt == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    timeout-minutes: 330
     strategy:
       fail-fast: false
       matrix:

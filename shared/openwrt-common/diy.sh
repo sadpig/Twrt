@@ -55,12 +55,15 @@ wget -N https://raw.githubusercontent.com/immortalwrt/immortalwrt/openwrt-25.12/
 sed -i 's/+kmod-nft-nat \\/+kmod-nft-nat +kmod-nft-fullcone \\/' package/network/config/firewall4/Makefile
 wget -N https://raw.githubusercontent.com/immortalwrt/immortalwrt/openwrt-25.12/package/firmware/wireless-regdb/patches/600-custom-change-txpower-and-dfs.patch -P package/firmware/wireless-regdb/patches/
 
-# 5. Twrt 品牌、默认 LAN IP (${LAN_IP})、版本号与基础系统优化
-date_rev="$(date +%m.%d.%Y)"
+# 5. Twrt 品牌、默认 LAN IP (${LAN_IP})、APK v3 兼容版本号与基础系统优化
+# OpenWrt 25.12+ APK 模式下 package/base-files/Makefile 取 $(lastword $(subst -, ,$(REVISION))) 作为 ~<hex> 后缀，
+# apk-tools v3 强制要求 ~ 后必须为纯小写十六进制串，因此 REVISION 必须为 YYYY.MM.DD-<hex_sha>
+short_sha="$(git rev-parse --short=10 HEAD 2>/dev/null | tr 'A-F' 'a-f' | grep -E '^[0-9a-f]{7,12}$' || echo '0000000000')"
+date_rev="$(date +%Y.%m.%d)-${short_sha}"
 sed --follow-symlinks -i "s#%C\"#%C by Twrt\"#" package/base-files/files/etc/os-release
 sed -i "s/192\.168\.1/${LAN_SUBNET}/g" package/base-files/files/bin/config_generate
 sed -i "s/OpenWrt/Twrt/g" package/base-files/files/bin/config_generate package/base-files/image-config.in package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc config/Config-images.in Config.in include/u-boot.mk include/version.mk || true
-sed -i -e "/\(# \)\?REVISION:=/c\REVISION:=$date_rev" -e '/VERSION_CODE:=/c\VERSION_CODE:=$(REVISION)' include/version.mk
+sed -i -E "s|^(# )?REVISION:=.*|REVISION:=$date_rev|" include/version.mk
 sed -i 's/option timeout 30/option timeout 120/g' package/system/rpcd/files/rpcd.config
 sed -i "s/tty\(0\|1\)::askfirst/tty\1::respawn/g" target/linux/*/base-files/etc/inittab
 

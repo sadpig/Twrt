@@ -80,6 +80,10 @@ except ImportError:
         assert "\t" not in txt, f"workflow yaml contains literal tab: {wf}"
         assert "jobs:" in txt, f"workflow yaml missing jobs section: {wf}"
 
+# 5. 确保 shared/openwrt-common/diy.sh 的 REVISION 含 -${short_sha}，符合 OpenWrt 25.12 APK v3 base-files 版本号约束
+diy_txt = (root / "shared/openwrt-common/diy.sh").read_text(encoding="utf-8")
+assert "-${short_sha}" in diy_txt, "diy.sh REVISION must end with '-${short_sha}' for APK v3 base-files validity"
+
 print(f"OK: validated {len(devices)} devices ({', '.join(d['id'] for d in devices)}), "
       f"PassWall APK key SHA-256, {len(ent_domains)} enterprise-direct domains, {len(wfs)} workflows")
 PY
