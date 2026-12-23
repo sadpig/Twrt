@@ -1,13 +1,13 @@
-name: OpenF50 Magisk installers
+name: OpenF50 Magisk Installers
 
-# 仅响应 OpenF50 的 vYYYY.MM.DD Release（自动忽略 R86S 的 r86s-v* 标签）
+# 仅响应 OpenF50 的 vYYYY.MM.DD Release（自动忽略 r86s-v* 等其他设备发行版标签）
 on:
   release:
     types: [published]
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag, e.g. v2026.12.23'
+        description: 'OpenF50 Release tag, e.g. v2026.12.23'
         required: true
 
 permissions:
@@ -23,45 +23,45 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: openf50
+        working-directory: devices/openf50
     env:
       TAG: ${{ github.event.release.tag_name || github.event.inputs.tag }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Tag
+      - name: Validate Tag
         working-directory: .
         run: |
           tag_ok=1
           case "$TAG" in v[0-9]*) ;; *) tag_ok= ;; esac
           case "$TAG" in *[!0-9A-Za-z._-]*|*..*) tag_ok= ;; esac
-          [ -n "$tag_ok" ] || { echo "not a release tag: $TAG"; exit 1; }
+          [ -n "$tag_ok" ] || { echo "not an OpenF50 release tag: $TAG"; exit 1; }
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.TAG }}
-      - name: Tools
+      - name: Install Tools
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq zip unzip cpio dash busybox lz4 >/dev/null
           python3 -m pip install -q lz4 || python3 -m pip install -q --break-system-packages lz4
-      - name: Release assets
+      - name: Download Release Assets
         run: |
           mkdir -p "release/$TAG"
           gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D "release/$TAG" \
             -p SHA256SUMS -p 'openf50-*.tar.gz' -p openf50-update
           (cd "release/$TAG" && sha256sum -c SHA256SUMS)
-      - name: Build
+      - name: Build Magisk Zips
         run: sh tools/make-magisk-zips.sh "release/$TAG" out "$TAG"
-      - name: Test the zips
-        run: cd tests && OPENF50_MAGISK_ZIPS="$GITHUB_WORKSPACE/openf50/out" python3 -m unittest test_magisk_zip -v
+      - name: Test Magisk Zips
+        run: cd tests && OPENF50_MAGISK_ZIPS="$GITHUB_WORKSPACE/devices/openf50/out" python3 -m unittest test_magisk_zip -v
       - name: Attach to the release
         run: gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber out/*.zip out/SHA256SUMS-magisk
-      - name: Telegram
+      - name: Telegram Announce (Optional)
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
-          [ -n "$TELEGRAM_BOT_TOKEN" ] || { echo "no TELEGRAM_BOT_TOKEN secret: not announced"; exit 0; }
-          gh api "repos/$GITHUB_REPOSITORY/contents/openf50/tools/telegram-announce.sh" -H 'Accept: application/vnd.github.raw' > /tmp/announce.sh
+          [ -n "$TELEGRAM_BOT_TOKEN" ] || { echo "no TELEGRAM_BOT_TOKEN secret: skipped"; exit 0; }
+          gh api "repos/$GITHUB_REPOSITORY/contents/devices/openf50/tools/telegram-announce.sh" -H 'Accept: application/vnd.github.raw' > /tmp/announce.sh
           sh /tmp/announce.sh zips "$TAG"
       - name: Mirror for the web installer
         env:
@@ -76,22 +76,21 @@ jobs:
           ( umask 077; printf '%s\n' "$MIRROR_DEPLOY_KEY" > "$key" )
           chmod 600 "$key"
           gh api meta --jq '.ssh_keys[]' | sed 's/^/github.com /' > "$hosts"
-          [ -s "$hosts" ] || { echo "GitHub's host keys could not be read"; exit 1; }
+          [ -s "$hosts" ] || { echo "GitHub host keys could not be read"; exit 1; }
           export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$hosts"
           remote=git@github.com:$MIRROR_REPO.git
-          gh api "repos/$GITHUB_REPOSITORY/contents/openf50/tools/make-release-mirror.sh" -H 'Accept: application/vnd.github.raw' > /tmp/make-release-mirror.sh
+          gh api "repos/$GITHUB_REPOSITORY/contents/devices/openf50/tools/make-release-mirror.sh" -H 'Accept: application/vnd.github.raw' > /tmp/make-release-mirror.sh
           sh /tmp/make-release-mirror.sh out /tmp/mirror "$TAG"
           cd /tmp/mirror
           git init -q -b "$TAG"
           git add -A
-          git -c user.name='openf50-linux release' -c user.email='noreply@github.com' commit -q -m "Mirror of $GITHUB_REPOSITORY $TAG"
+          git -c user.name='Twrt OpenF50 release' -c user.email='noreply@github.com' commit -q -m "Mirror of $GITHUB_REPOSITORY $TAG"
           git push -q --force "$remote" "HEAD:refs/heads/$TAG"
-          echo "pushed: https://raw.githubusercontent.com/$MIRROR_REPO/$TAG/manifest.json"
           keep=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" --jq '[.[] | select(.draft | not) | select(.tag_name | startswith("v"))] | [(map(select(.prerelease | not)) | .[0].tag_name), (map(select(.prerelease)) | .[0].tag_name)] | .[] | select(. != null)')
           for b in $(git ls-remote --heads "$remote" | awk '{ sub("^refs/heads/", "", $2); print $2 }'); do
             case "$b" in v[0-9]*) ;; *) continue ;; esac
             case "$b" in *[!0-9A-Za-z._-]*) continue ;; esac
             [ "$b" != "$TAG" ] || continue
             echo "$keep" | grep -qxF "$b" && continue
-            git push -q "$remote" --delete "$b" && echo "removed the mirror of $b"
+            git push -q "$remote" --delete "$b" && echo "removed mirror branch $b"
           done

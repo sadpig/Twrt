@@ -1,0 +1,331 @@
+name: Build & Release All Devices
+
+# Twrt 全设备同步编译与发布工作流：
+#   - 每次推送更新至 main 分支（代码/配置/共享层变更）时，自动按 devices.json 同步编译全部已启用设备
+#   - 每周一凌晨 04:00 (CST) 定时自动同步最新上游源码与内核并发布全设备新版本
+#   - 新增标准 OpenWrt 设备时，仅需添加 devices/<id>/ 并注册到 devices.json，本工作流自动发现并编入矩阵
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - 'devices/openf50/docs/**'
+      - 'devices/openf50/wiki/**'
+      - 'devices/openf50/site/**'
+  schedule:
+    - cron: '0 20 * * 0'
+  workflow_dispatch:
+    inputs:
+      device:
+        description: '目标设备 (all = 全部支持设备，或填写 devices.json 中的具体设备 ID，如 r86s / openf50)'
+        required: true
+        default: 'all'
+        type: string
+      openf50_prerelease:
+        description: 'OpenF50 是否发布为 prerelease'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: release-all-${{ github.ref_name }}
+  cancel-in-progress: true
+
+env:
+  TZ: Asia/Shanghai
+
+jobs:
+  plan:
+    name: Discover Devices (devices.json)
+    runs-on: ubuntu-latest
+    outputs:
+      openwrt_devices: ${{ steps.discover.outputs.openwrt_devices }}
+      has_openwrt: ${{ steps.discover.outputs.has_openwrt }}
+      run_openf50: ${{ steps.discover.outputs.run_openf50 }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: discover
+        env:
+          PICK: ${{ inputs.device || 'all' }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os, sys
+          pick = os.environ.get("PICK", "all").strip() or "all"
+          devs = [d for d in json.load(open("devices.json", encoding="utf-8"))["devices"] if d.get("enabled", True)]
+          if pick != "all":
+              devs = [d for d in devs if d["id"] == pick]
+              if not devs:
+                  sys.exit(f"unknown or disabled device id: {pick}")
+          owrt = [d for d in devs if d["engine"] == "openwrt-source"]
+          f50 = any(d["engine"] == "openf50-rootfs" for d in devs)
+          print("openwrt_devices=" + json.dumps(owrt, ensure_ascii=False))
+          print("has_openwrt=" + ("true" if owrt else "false"))
+          print("run_openf50=" + ("true" if f50 else "false"))
+          PY
+
+  build-openwrt-source:
+    name: Build OpenWrt (${{ matrix.device.id }} / ${{ matrix.device.arch }})
+    needs: plan
+    if: needs.plan.outputs.has_openwrt == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        device: ${{ fromJSON(needs.plan.outputs.openwrt_devices) }}
+    steps:
+      - name: Checkout Twrt Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set Build Version
+        run: |
+          echo "TAG_VERSION=${{ matrix.device.release_prefix }}$(date +'%Y.%m.%d')" >> "$GITHUB_ENV"
+          echo "BUILD_DATE=$(date +'%Y-%m-%d %H:%M:%S')" >> "$GITHUB_ENV"
+
+      - name: Free Disk Space
+        uses: coder-xiaomo/free-disk-space@main
+        with:
+          tool-cache: false
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
+      - name: Install Build Dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo -E apt-get -qq update
+          sudo -E apt-get -qq install build-essential clang flex bison g++ gawk \
+            gcc-multilib g++-multilib gettext git libncurses5-dev libssl-dev \
+            python3-setuptools rsync swig unzip zlib1g-dev file wget dwarves \
+            llvm python3-pyelftools libpython3-dev aria2 jq qemu-utils ccache rename \
+            libelf-dev device-tree-compiler libgmp3-dev libmpc-dev libfuse-dev
+          sudo -E apt-get -qq autoremove --purge
+          sudo -E apt-get -qq clean
+          sudo timedatectl set-timezone "Asia/Shanghai"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config --global user.name "github-actions[bot]"
+
+      - name: Clone & Prepare OpenWrt Source
+        run: |
+          chmod +x ./twrt.sh ./scripts/build-openwrt-source.sh
+          ./twrt.sh build "${{ matrix.device.id }}" clone
+          ./twrt.sh build "${{ matrix.device.id }}" prepare
+
+      - name: Toolchain & Staging Cache
+        uses: stupidloud/cachewrtbuild@main
+        with:
+          ccache: 'false'
+          mixkey: ${{ matrix.device.cache_key || format('{0}-{1}-v2', matrix.device.id, matrix.device.arch) }}
+          prefix: ${{ github.workspace }}/openwrt
+
+      - name: Verify Target Config After Cache Restore
+        run: |
+          cd openwrt
+          kcfg="${{ matrix.device.target_kconfig }}"
+          if [ -n "$kcfg" ] && ! grep -qxF "$kcfg" .config; then
+            echo "==> 重新对齐 .config 目标架构为 ${{ matrix.device.id }} ($kcfg)..."
+            cat "../${{ matrix.device.path }}/.config" > .config
+            echo >> .config
+            cat "../shared/openwrt-common/.config" >> .config
+            make defconfig
+          fi
+          grep -E "^CONFIG_TARGET_(x86|rockchip|mediatek|armsr|bcm27xx)" .config | head -n 10 || true
+
+      - name: Compile Firmware
+        run: ./twrt.sh build "${{ matrix.device.id }}" compile
+
+      - name: Organize Release Files
+        run: |
+          mkdir -p release_files
+          cp -f openwrt/bin/targets/*/*/*.img.gz release_files/ 2>/dev/null || true
+          cp -f openwrt/bin/targets/*/*/*rootfs.tar.gz release_files/ 2>/dev/null || true
+          cp -f openwrt/bin/targets/*/*/sha256sums release_files/ 2>/dev/null || true
+          cp -f openwrt/bin/targets/*/*/profiles.json release_files/ 2>/dev/null || true
+          cp -f openwrt/.config "release_files/${{ matrix.device.id }}.config" 2>/dev/null || true
+          ls -lh release_files/
+
+          cat > release_notes.md <<EOF
+          ### Twrt ${{ matrix.device.name }} — ${{ env.TAG_VERSION }}
+          - **编译时间**：${{ env.BUILD_DATE }} (CST)
+          - **上游基线**：OpenWrt \`openwrt-25.12\` (Linux 6.12 LTS)
+          - **默认管理地址**：\`${{ matrix.device.default_ip }}/24\`（用户名 \`root\`，默认密码 \`root\`）
+          - **共享与内置能力**：\`shared/passwall\`（PassWall 26.12 上游缺陷开机自愈 + 国内直连 / 海外全端口代理 + DoH）、\`twrt-upgrade\`（免 API 限流 OTA 升级）、设备硬件调优脚本
+          - **升级方式**：设备终端运行 \`twrt-upgrade\` 或在电脑端运行 \`./twrt.sh ota ${{ matrix.device.default_ip }}\`
+          EOF
+
+      - name: Upload Firmware Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Twrt-${{ matrix.device.id }}-${{ env.TAG_VERSION }}
+          path: release_files/*
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG_VERSION }}
+          name: "Twrt ${{ matrix.device.id }} ${{ env.TAG_VERSION }} (${{ matrix.device.arch }})"
+          body_path: release_notes.md
+          files: release_files/*
+          prerelease: false
+          make_latest: ${{ matrix.device.make_latest }}
+
+      - name: Clean Up Old Releases For This Device (Keep Latest 10)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PREFIX: ${{ matrix.device.release_prefix }}
+        run: |
+          old_tags="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq --arg p "$PREFIX" '[.[] | select(.tag_name | startswith($p))] | .[10:] | .[].tag_name')"
+          for t in $old_tags; do
+            echo "==> 清理旧版本 Release: $t"
+            gh release delete "$t" -R "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
+          done
+
+  build-openf50:
+    name: Build OpenF50 (ZTE F50 / U30 Air / V50 · aarch64)
+    needs: plan
+    if: needs.plan.outputs.run_openf50 == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 340
+    defaults:
+      run:
+        working-directory: devices/openf50
+    env:
+      GH_TOKEN: ${{ github.token }}
+      OPENF50_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Compute Unique OpenF50 Release Tag
+        working-directory: .
+        run: |
+          TAG="v$(date +'%Y.%m.%d')"
+          n=1
+          while gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+                [ -n "$(git ls-remote --tags origin "refs/tags/$TAG")" ]; do
+            n=$((n + 1))
+            TAG="v$(date +'%Y.%m.%d')-$n"
+          done
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "==> OpenF50 Release Tag: $TAG"
+
+      - name: Install Build Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq lz4 cpio zip unzip >/dev/null
+          sudo python3 -m pip install -q lz4 || sudo python3 -m pip install -q --break-system-packages lz4
+          sudo git config --system --add safe.directory "$GITHUB_WORKSPACE"
+          docker version --format 'docker {{.Server.Version}} {{.Server.Arch}}'
+          df -h / | tail -1
+
+      - name: Resolve Kernel Versions & Cache Keys
+        id: kv
+        run: |
+          curl -fsSL https://www.kernel.org/releases.json | python3 -c '
+          import json, re, sys
+          vs = [x["version"] for x in json.load(sys.stdin)["releases"] if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", x["version"])]
+          def newest(series):
+              got = sorted((v for v in vs if v.startswith(series + ".")), key=lambda v: [int(p) for p in v.split(".")])
+              return got[-1] if got else None
+          for name, series, fallback in (("kv618", "6.18", None), ("kv72", "7.2", "7.2.15")):
+              v = newest(series) or fallback
+              if not v: sys.exit("no %s kernel on kernel.org" % series)
+              print(name + "=" + v)
+          ' | tee -a "$GITHUB_OUTPUT"
+          echo "tree54=$(git rev-parse HEAD:devices/openf50/kernel)" >> "$GITHUB_OUTPUT"
+          echo "treeup=$(git rev-parse HEAD:devices/openf50/upstream)" >> "$GITHUB_OUTPUT"
+
+      - name: Vendor 5.4 Kernel Cache
+        id: c54
+        uses: actions/cache/restore@v4
+        with:
+          path: devices/openf50/out
+          key: kernel-5.4-${{ steps.kv.outputs.tree54 }}
+
+      - name: Build Vendor 5.4 Kernel
+        if: steps.c54.outputs.cache-hit != 'true'
+        env:
+          OPENF50_KBUILD_LOGS: ${{ runner.temp }}/kernel-5.4-logs
+        run: sudo -E sh kernel/build-all.sh
+
+      - if: steps.c54.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: devices/openf50/out
+          key: kernel-5.4-${{ steps.kv.outputs.tree54 }}
+
+      - name: Mainline 6.18 Kernel Cache
+        id: c618
+        uses: actions/cache/restore@v4
+        with:
+          path: devices/openf50/upstream/out
+          key: kernel-${{ steps.kv.outputs.kv618 }}-${{ steps.kv.outputs.treeup }}
+
+      - name: Mainline 7.2 Kernel Cache
+        id: c72
+        uses: actions/cache/restore@v4
+        with:
+          path: devices/openf50/upstream/out-7.2
+          key: kernel-${{ steps.kv.outputs.kv72 }}-${{ steps.kv.outputs.treeup }}
+
+      - name: Mainline Build Environment
+        if: steps.c618.outputs.cache-hit != 'true' || steps.c72.outputs.cache-hit != 'true'
+        run: |
+          sudo -E docker build -t openf50-mainline-build upstream/
+          sudo -E docker volume create openf50-mainline
+
+      - name: Build Mainline 6.18 Kernel
+        if: steps.c618.outputs.cache-hit != 'true'
+        env:
+          KV: ${{ steps.kv.outputs.kv618 }}
+        run: |
+          sudo -E docker run --rm -e KV="$KV" -v openf50-mainline:/src -v "$PWD/upstream":/work openf50-mainline-build bash /work/build.sh
+          sudo -E docker run --rm -e KV="$KV" -v openf50-mainline:/src -v "$PWD/upstream":/work openf50-mainline-build bash /work/build-modules.sh > /dev/null
+
+      - if: steps.c618.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: devices/openf50/upstream/out
+          key: kernel-${{ steps.kv.outputs.kv618 }}-${{ steps.kv.outputs.treeup }}
+
+      - name: Build Mainline 7.2 Kernel
+        if: steps.c72.outputs.cache-hit != 'true'
+        env:
+          KV: ${{ steps.kv.outputs.kv72 }}
+        run: |
+          sudo -E docker run --rm -e KV="$KV" -e OUTDIR=out-7.2 -v openf50-mainline:/src -v "$PWD/upstream":/work openf50-mainline-build bash /work/build.sh
+          sudo -E docker run --rm -e KV="$KV" -e OUTDIR=out-7.2 -v openf50-mainline:/src -v "$PWD/upstream":/work openf50-mainline-build bash /work/build-modules.sh > /dev/null
+
+      - if: steps.c72.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: devices/openf50/upstream/out-7.2
+          key: kernel-${{ steps.kv.outputs.kv72 }}-${{ steps.kv.outputs.treeup }}
+
+      - name: Build RootFS, Audit & Publish Release
+        env:
+          INPUT_PRERELEASE: ${{ inputs.openf50_prerelease }}
+        run: |
+          pre=""
+          [ "$INPUT_PRERELEASE" = "true" ] && pre="--prerelease"
+          sudo -E git status --porcelain
+          sudo -E sh tools/make-release.sh "$TAG" --publish $pre
+          [ -n "$pre" ] || gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --latest
+
+      - name: Clean Up Old OpenF50 Releases (Keep Latest 10)
+        run: |
+          old_tags="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '[.[] | select((.tag_name | startswith("v")) and (.assets[]?.name == "openf50-kernel.tar.gz"))] | .[10:] | .[].tag_name')"
+          for t in $old_tags; do
+            echo "==> 清理旧 OpenF50 Release: $t"
+            gh release delete "$t" -R "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
+          done
+
+      - name: Dispatch OpenF50 Magisk Installers
+        run: gh workflow run openf50-magisk.yml -R "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f tag="$TAG"

@@ -1,16 +1,14 @@
-name: OpenF50 Website
+name: OpenF50 Website (Manual Deploy)
 
+# 手动部署 OpenF50 网页安装器到 GitHub Pages（需先在仓库 Settings -> Pages 开启 GitHub Actions 源）
+# 涉及脚本路径:
+#   'devices/openf50/site/**'
+#   'devices/openf50/tools/android-web.sh'
+#   'devices/openf50/tools/storage.sh'
+#   'devices/openf50/tools/android-boot-image.sh'
+#   'devices/openf50/tools/android-mount-openf50root.sh'
+#   'devices/openf50/android/magisk/openf50-linux-switch/switch.sh'
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'openf50/site/**'
-      - 'openf50/tools/android-web.sh'
-      - 'openf50/tools/storage.sh'
-      - 'openf50/tools/android-boot-image.sh'
-      - 'openf50/tools/android-mount-openf50root.sh'
-      - 'openf50/android/magisk/openf50-linux-switch/switch.sh'
-      - '.github/workflows/openf50-pages.yml'
   workflow_dispatch:
 
 permissions:
@@ -30,12 +28,12 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
-      - name: stage the site
-        working-directory: openf50
+      - name: Stage website
+        working-directory: devices/openf50
         run: sh site/tools/stage.sh _site
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: openf50/_site
+          path: devices/openf50/_site
       - id: deployment
         uses: actions/deploy-pages@v4

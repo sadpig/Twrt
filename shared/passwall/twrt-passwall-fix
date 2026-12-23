@@ -1,20 +1,22 @@
 #!/bin/sh
 #====================================================================
-# Twrt PassWall 上游缺陷自动修复脚本 (twrt-passwall-fix)
-# 适用场景:
-#   1. 固件编译期 (devices/common/diy.sh): twrt-passwall-fix <passwall源码目录>
-#   2. 路由器首次启动 (99-twrt-security) / 每次开机 (START=90 早于 PassWall START=99)
-#   3. 在线升级 PassWall 后手动或由 ./build.sh apply-live 幂等执行
+# Twrt 跨设备共享 PassWall 上游缺陷自愈脚本 (twrt-passwall-fix)
+# 适用设备: R86S (x86_64) / ZTE OpenF50·U30 Air·V50 (aarch64) / 任意新增 OpenWrt 设备
+# 调用时机:
+#   1. R86S 等源码编译期 (shared/openwrt-common/diy.sh)
+#   2. OpenF50 rootfs 装配期 (devices/openf50/openwrt/build-rootfs.sh)
+#   3. 首次启动 (99-twrt-security / 92-openf50-passwall) 与每次开机 (S90twrt-passwall-fix)
+#   4. 在线升级 PassWall 后手动执行或通过 ./twrt.sh fix-passwall [IP|adb] 推送
 #
-# 修复清单 (luci-app-passwall 26.12.x):
+# 修复清单 (luci-app-passwall 26.12.x，支持幂等重入与语法校验回滚):
 #   1. util_xray.lua: dns-direct-bootstrap / dns-remote-bootstrap / dns-in-bootstrap
-#      被错插到 dns.servers[1] 且缺 skipFallback = true，导致 DoH 被本地 DNS 抢占污染
-#   2. nftables.sh & iptables.sh: PSW_OUTPUT_DNS 链漏放行 REMOTE_DNS:53，导致
-#      dns_mode=tcp / udp 形成 53 -> 11400 -> chinadns-ng -> 53 无限自环打爆 dnsmasq
-#   3. util_hysteria2.lua: 含 pinSHA256 指纹固定的自签节点漏设 insecure=true（对齐
-#      util_sing-box.lua 逻辑），以及 disablePathMTUDiscovery 字符串 "0" 误判为 true
-#   4. subscribe.lua: 订阅解析仅识别 "1"/"0"，漏识别 insecure=true/false 布尔参数及
-#      部分协议分支的 allowInsecure 大小写写法
+#      禁止插到 dns.servers[1] 并补齐 skipFallback = true，根治 DoH 被本地 DNS 抢占污染
+#   2. nftables.sh & iptables.sh: PSW_OUTPUT_DNS 放行 REMOTE_DNS:53，并为链顶转发规则增加
+#      0xff 标记防环，根治 tcp/udp DNS 模式下的 53 -> 11400 死循环打爆 dnsmasq
+#   3. util_hysteria2.lua: 含 pinSHA256 自签证书节点自动设 insecure=true（对齐 sing-box），
+#      并修复 disablePathMTUDiscovery 字符串 "0" 误判为 true
+#   4. subscribe.lua: 统一兼容订阅中 insecure=true/false 布尔值与 allowInsecure 大小写
+#   5. 0_default_config: 预设海外全端口代理 (1:65535) 与每日 04:30 自动更新规则
 #====================================================================
 set -eu
 

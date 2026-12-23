@@ -1,0 +1,84 @@
+name: Twrt CI Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  repo-and-shared:
+    name: Repo Structure & Shared PassWall
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install shell & test tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq dash busybox jq lz4 zip unzip cpio >/dev/null
+          python3 -m pip install -q lz4 || python3 -m pip install -q --break-system-packages lz4
+      - name: Run unified repo checks (devices.json + syntax + core tests)
+        env:
+          OPENF50_TEST_SHELLS: dash,bash,busybox sh,sh
+        run: ./scripts/check-repo.sh
+
+  openf50-suite:
+    name: OpenF50 Suite (shard ${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: devices/openf50
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install shell & test tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq dash busybox lz4 zip unzip cpio jq >/dev/null
+          python3 -m pip install -q lz4 || python3 -m pip install -q --break-system-packages lz4
+      - name: Run sharded OpenF50 unit tests
+        env:
+          OPENF50_TEST_SHELLS: ${{ github.event_name == 'pull_request' && 'busybox sh' || 'dash,bash,busybox sh,sh' }}
+        run: |
+          cd tests
+          mods=$(python3 shard.py 4 ${{ matrix.shard }})
+          echo "shard ${{ matrix.shard }}: $mods"
+          python3 -m unittest $mods
+
+  openf50-windows:
+    name: OpenF50 Windows Installer Checks
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: devices/openf50
+    steps:
+      - uses: actions/checkout@v4
+      - name: Installer i18n check
+        shell: bash
+        run: python tools/check-i18n.py
+      - name: PowerShell 5.1 parse & unit tests
+        shell: powershell
+        run: |
+          $bad = 0
+          foreach ($f in 'install.ps1', 'uninstall.ps1') {
+            $e = $null
+            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$null, [ref]$e) | Out-Null
+            foreach ($x in $e) { Write-Host "$f line $($x.Extent.StartLineNumber): $($x.Message)"; $bad++ }
+          }
+          if ($bad) { exit 1 }
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests\installer.Tests.ps1
