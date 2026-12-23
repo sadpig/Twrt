@@ -61,7 +61,11 @@ git_clone_path() {
 	if [ "$mv_flag" != "mv" ]; then
 		cp -rn ./* "$rootdir/"
 	else
-		mv -n "$@"/* "$rootdir/$@/"
+		local p
+		for p in "$@"; do
+			mkdir -p "$rootdir/$p"
+			mv -n "$p"/* "$rootdir/$p/"
+		done
 	fi
 	cd "$rootdir"
 }
