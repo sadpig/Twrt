@@ -7,7 +7,8 @@
 #   2. 从官方 OpenWrt 25.12 & PassWall APK 源安全升级所有用户态软件包与 LuCI 应用
 #      （自动跳过内核/固件定制核心包 kmod-* / firewall4 / base-files / wifi-scripts，防破坏内核 ABI 与定制补丁）
 #   3. 自动追平官方 GitHub Release 最新版 PassWall (25.12+ APK) 与 Vantage 主题 (SHA-256 强校验)
-#   4. 升级完成后自动运行 twrt-passwall-fix 自愈守卫并清理 LuCI 缓存
+#   4. 自动追平官方 GitHub Release 最新版三大代理内核：Xray-core (dgst SHA-256 校验)、Sing-Box (musl)、Hysteria2
+#   5. 升级完成后自动运行 twrt-passwall-fix 自愈守卫、平滑重启 PassWall 并清理 LuCI 缓存
 # 用法:
 #   twrt-pkg-upgrade          # 执行在线同步升级
 #   twrt-pkg-upgrade --check  # 仅检查可升级项（只读，不修改系统）
@@ -45,24 +46,58 @@ fi
 SERIES="$(printf '%s' "${DISTRIB_RELEASE:-25.12}" | sed -n 's/^\([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')"
 [ -n "$SERIES" ] || SERIES="25.12"
 ARCH="${DISTRIB_ARCH:-$(apk --print-arch 2>/dev/null || uname -m)}"
+UNAME_M="$(uname -m)"
+
+case "$UNAME_M" in
+	aarch64|arm64)
+		XRAY_ASSET="Xray-linux-arm64-v8a.zip"
+		SB_ARCH="arm64"
+		HY2_ASSET="hysteria-linux-arm64"
+		;;
+	x86_64|amd64)
+		XRAY_ASSET="Xray-linux-64.zip"
+		SB_ARCH="amd64"
+		HY2_ASSET="hysteria-linux-amd64"
+		;;
+	*)
+		XRAY_ASSET=""
+		SB_ARCH=""
+		HY2_ASSET=""
+		;;
+esac
 
 fetch_url() {
 	if command -v curl >/dev/null 2>&1; then
-		curl -fsSL --connect-timeout 15 --max-time 60 -o "$2" "$1"
+		curl -fsSL --connect-timeout 15 --max-time 180 -o "$2" "$1"
 	else
-		wget -q --timeout=30 -O "$2" "$1"
+		wget -q --timeout=60 -O "$2" "$1"
 	fi
 }
 
-# 免 GitHub API 限流：通过 releases/latest 302 重定向精准获取最新 Tag
+# 免 GitHub API 限流：跟随 releases/latest 最终重定向 URL 精准提取最新 Tag（兼容仓库更名重定向）
 gh_latest_tag() {
 	_repo="$1"
 	if command -v curl >/dev/null 2>&1; then
-		curl -fsSI --connect-timeout 15 --max-time 30 "https://github.com/${_repo}/releases/latest" 2>/dev/null \
-			| tr -d '\r' | sed -n 's|^[Ll]ocation:.*/tag/\([^[:space:]]*\).*|\1|p' | head -n 1
+		curl -fsSL --connect-timeout 15 --max-time 30 -o /dev/null -w '%{url_effective}' "https://github.com/${_repo}/releases/latest" 2>/dev/null \
+			| sed -n 's|.*/tag/\([^?#]*\).*|\1|p'
 	else
 		wget -qS --spider --timeout=20 "https://github.com/${_repo}/releases/latest" 2>&1 \
-			| tr -d '\r' | sed -n 's|^[[:space:]]*[Ll]ocation:.*/tag/\([^[:space:]]*\).*|\1|p' | head -n 1
+			| tr -d '\r' | sed -n 's|^[[:space:]]*[Ll]ocation:.*/tag/\([^[:space:]]*\).*|\1|p' | tail -n 1
+	fi
+}
+
+extract_zip_member() {
+	_zip="$1"
+	_member="$2"
+	_outdir="$3"
+	if command -v unzip >/dev/null 2>&1; then
+		unzip -oq "$_zip" "$_member" -d "$_outdir"
+	elif [ -x /opt/openf50/bin/busybox ]; then
+		/opt/openf50/bin/busybox unzip -oq "$_zip" "$_member" -d "$_outdir"
+	elif busybox unzip -h >/dev/null 2>&1; then
+		busybox unzip -oq "$_zip" "$_member" -d "$_outdir"
+	else
+		return 1
 	fi
 }
 
@@ -114,15 +149,14 @@ is_protected_pkg() {
 	esac
 }
 
-echo "==> [1/4] 校验官方 OpenWrt ${SERIES} (${ARCH}) 与 PassWall 稳定 APK 源..."
+echo "==> [1/5] 校验官方 OpenWrt ${SERIES} (${ARCH}) 与 PassWall 稳定 APK 源..."
 ensure_passwall_feed
 
-echo "==> [2/4] 刷新官方 APK 索引并检查用户态可升级软件包..."
+echo "==> [2/5] 刷新官方 APK 索引并检查用户态可升级软件包..."
 apk update >/dev/null
 
 SAFE_PKGS=""
 SKIPPED_PKGS=""
-# apk list --upgradable --manifest 每行格式: <pkg_name> <new_version>
 for pkg in $(apk list --upgradable --manifest 2>/dev/null | awk '{print $1}' | sort -u); do
 	if is_protected_pkg "$pkg"; then
 		SKIPPED_PKGS="${SKIPPED_PKGS} ${pkg}"
@@ -153,10 +187,10 @@ if [ -n "$SKIPPED_PKGS" ]; then
 	echo "    已跳过内核/固件保护包（随整包 OTA 升级）:${SKIPPED_PKGS}"
 fi
 
-echo "==> [3/4] 检查官方 GitHub Release 最新版 PassWall 与 Vantage..."
+echo "==> [3/5] 检查官方 GitHub Release 最新版 PassWall 与 Vantage..."
 mkdir -p "$TMP_DIR"
 
-# 3a. 官方 Openwrt-Passwall GitHub Release (25.12+ APK，免 API 限流，解决 SourceForge 镜像滞后)
+# 3a. 官方 Openwrt-Passwall GitHub Release (25.12+ APK)
 CUR_PW="$(apk list --installed --manifest luci-app-passwall 2>/dev/null | awk 'NR==1{print $2}')"
 if [ -n "$CUR_PW" ]; then
 	PW_TAG="$(gh_latest_tag "Openwrt-Passwall/openwrt-passwall" || true)"
@@ -184,7 +218,7 @@ if [ -n "$CUR_PW" ]; then
 	fi
 fi
 
-# 3b. 官方 Vantage 主题 GitHub Release (免 API 限流，严格校验官方 SHA256SUMS)
+# 3b. 官方 Vantage 主题 GitHub Release (严格校验官方 SHA256SUMS)
 CUR_VT="$(apk list --installed --manifest luci-theme-vantage 2>/dev/null | awk 'NR==1{print $2}')"
 if [ -n "$CUR_VT" ]; then
 	VT_TAG="$(gh_latest_tag "anothaDev/luci-theme-vantage" || true)"
@@ -219,7 +253,89 @@ if [ -n "$CUR_VT" ]; then
 	fi
 fi
 
-echo "==> [4/4] 升级后自愈校验与缓存清理..."
+echo "==> [4/5] 检查官方原版三大代理内核 (Xray-core / Sing-Box / Hysteria2)..."
+
+# 4a. XTLS/Xray-core (官方静态二进制 + .dgst SHA2-256 强校验)
+if [ -x /usr/bin/xray ] && [ -n "$XRAY_ASSET" ]; then
+	CUR_XRAY="$(/usr/bin/xray version 2>/dev/null | awk 'NR==1{print $2}' || true)"
+	XRAY_TAG="$(gh_latest_tag "XTLS/Xray-core" || true)"
+	NEW_XRAY="${XRAY_TAG#v}"
+	if [ -n "$CUR_XRAY" ] && [ -n "$NEW_XRAY" ] && [ "$(apk version -t "$CUR_XRAY" "$NEW_XRAY" 2>/dev/null || echo '=')" = "<" ]; then
+		echo "    Xray-core 可跟随官方原版升级: ${CUR_XRAY} -> ${NEW_XRAY} (XTLS/Xray-core ${XRAY_TAG})"
+		if [ "$CHECK_ONLY" = "0" ]; then
+			XBASE="https://github.com/XTLS/Xray-core/releases/download/${XRAY_TAG}"
+			fetch_url "${XBASE}/${XRAY_ASSET}" "$TMP_DIR/${XRAY_ASSET}"
+			fetch_url "${XBASE}/${XRAY_ASSET}.dgst" "$TMP_DIR/${XRAY_ASSET}.dgst"
+			want="$(awk -F'= ' '/^SHA2-256=/{print $2; exit}' "$TMP_DIR/${XRAY_ASSET}.dgst" | tr -d '\r ')"
+			have="$(sha256sum "$TMP_DIR/${XRAY_ASSET}" | awk '{print $1}')"
+			if [ -z "$want" ] || [ "$have" != "$want" ]; then
+				echo "[错误] Xray-core ${XRAY_ASSET} SHA-256 校验失败！" >&2
+				exit 1
+			fi
+			mkdir -p "$TMP_DIR/xray_ext"
+			if ! extract_zip_member "$TMP_DIR/${XRAY_ASSET}" "xray" "$TMP_DIR/xray_ext"; then
+				echo "[错误] 缺少 unzip 工具，无法解压 ${XRAY_ASSET}" >&2
+				exit 1
+			fi
+			chmod 0755 "$TMP_DIR/xray_ext/xray"
+			"$TMP_DIR/xray_ext/xray" version >/dev/null
+			mv -f "$TMP_DIR/xray_ext/xray" /usr/bin/xray
+			echo "    已原子升级 /usr/bin/xray -> ${NEW_XRAY} (SHA-256 校验与自检通过)"
+			PW_CHANGED=1
+			ANY_CHANGED=1
+		fi
+	elif [ -n "$CUR_XRAY" ]; then
+		echo "    Xray-core 已是官方原版最新: ${CUR_XRAY}"
+	fi
+fi
+
+# 4b. SagerNet/sing-box (官方 musl 静态包，原生适配 OpenWrt)
+if [ -x /usr/bin/sing-box ] && [ -n "$SB_ARCH" ]; then
+	CUR_SB="$(/usr/bin/sing-box version 2>/dev/null | awk 'NR==1{print $3}' || true)"
+	SB_TAG="$(gh_latest_tag "SagerNet/sing-box" || true)"
+	NEW_SB="${SB_TAG#v}"
+	if [ -n "$CUR_SB" ] && [ -n "$NEW_SB" ] && [ "$(apk version -t "$CUR_SB" "$NEW_SB" 2>/dev/null || echo '=')" = "<" ]; then
+		echo "    Sing-Box 可跟随官方原版升级: ${CUR_SB} -> ${NEW_SB} (SagerNet/sing-box ${SB_TAG})"
+		if [ "$CHECK_ONLY" = "0" ]; then
+			SB_TAR="sing-box-${NEW_SB}-linux-${SB_ARCH}-musl.tar.gz"
+			fetch_url "https://github.com/SagerNet/sing-box/releases/download/${SB_TAG}/${SB_TAR}" "$TMP_DIR/${SB_TAR}"
+			mkdir -p "$TMP_DIR/sb_ext"
+			tar -xzf "$TMP_DIR/${SB_TAR}" -C "$TMP_DIR/sb_ext"
+			SB_BIN="$TMP_DIR/sb_ext/sing-box-${NEW_SB}-linux-${SB_ARCH}-musl/sing-box"
+			chmod 0755 "$SB_BIN"
+			"$SB_BIN" version >/dev/null
+			mv -f "$SB_BIN" /usr/bin/sing-box
+			echo "    已原子升级 /usr/bin/sing-box -> ${NEW_SB} (musl 自检通过)"
+			PW_CHANGED=1
+			ANY_CHANGED=1
+		fi
+	elif [ -n "$CUR_SB" ]; then
+		echo "    Sing-Box 已是官方原版最新: ${CUR_SB}"
+	fi
+fi
+
+# 4c. HyNetworks/hysteria (官方静态二进制)
+if [ -x /usr/bin/hysteria ] && [ -n "$HY2_ASSET" ]; then
+	CUR_HY2="$(/usr/bin/hysteria version 2>/dev/null | awk '/^Version:/{gsub(/^v/, "", $2); print $2; exit}' || true)"
+	HY2_TAG_RAW="$(gh_latest_tag "HyNetworks/hysteria" || true)"
+	NEW_HY2="$(printf '%s' "$HY2_TAG_RAW" | sed 's|%2[Ff]|/|g; s|^app/||; s|^v||')"
+	if [ -n "$CUR_HY2" ] && [ -n "$NEW_HY2" ] && [ "$(apk version -t "$CUR_HY2" "$NEW_HY2" 2>/dev/null || echo '=')" = "<" ]; then
+		echo "    Hysteria2 可跟随官方原版升级: ${CUR_HY2} -> ${NEW_HY2} (HyNetworks/hysteria app/v${NEW_HY2})"
+		if [ "$CHECK_ONLY" = "0" ]; then
+			fetch_url "https://github.com/HyNetworks/hysteria/releases/download/app%2Fv${NEW_HY2}/${HY2_ASSET}" "$TMP_DIR/hysteria.new"
+			chmod 0755 "$TMP_DIR/hysteria.new"
+			"$TMP_DIR/hysteria.new" version >/dev/null
+			mv -f "$TMP_DIR/hysteria.new" /usr/bin/hysteria
+			echo "    已原子升级 /usr/bin/hysteria -> ${NEW_HY2} (自检通过)"
+			PW_CHANGED=1
+			ANY_CHANGED=1
+		fi
+	elif [ -n "$CUR_HY2" ]; then
+		echo "    Hysteria2 已是官方原版最新: ${CUR_HY2}"
+	fi
+fi
+
+echo "==> [5/5] 升级后自愈校验与服务热重载..."
 if [ "$CHECK_ONLY" = "1" ]; then
 	echo "    (--check 只读检查完成，未对系统做任何改动)"
 	exit 0
@@ -239,7 +355,7 @@ fi
 
 if [ "$ANY_CHANGED" = "1" ]; then
 	rm -rf /tmp/luci-indexcache /tmp/luci-modulecache 2>/dev/null || true
-	echo "==> 官方原版软件包同步升级完成！"
+	echo "==> 官方原版软件包与三大代理内核同步升级完成！"
 else
-	echo "==> 系统所有核心应用均已是官方原版最新，无需变更。"
+	echo "==> 系统所有软件包与代理内核均已是官方原版最新，无需变更。"
 fi

@@ -111,21 +111,56 @@ if [ "$SYSTEM" = openwrt-luci ]; then
         [ -s "$SHARED_PW/twrt-passwall-fix" ] && [ -s "$SHARED_PW/twrt-passwall-fix.init" ] && [ -s "$SHARED_PW/passwall-defaults.sh" ] || {
             echo "shared PassWall fix files missing in $SHARED_PW" >&2; exit 1;
         }
-        # Fetch official Openwrt-Passwall GitHub latest 25.12+ APK (ahead of SourceForge mirror lag)
+        # Fetch official Openwrt-Passwall GitHub latest 25.12+ APK & official Xray/Sing-Box/Hysteria2 arm64 binaries
+        # (prevents SourceForge mirror lag so OpenF50 stays 100% aligned with official upstream & R86S)
         PW_GH_DIR=""
         if [ "${OPENF50_PASSWALL_GH_LATEST:-1}" != 0 ]; then
-            PW_GH_TAG=$(curl -fsSI "https://github.com/Openwrt-Passwall/openwrt-passwall/releases/latest" 2>/dev/null \
-                | tr -d '\r' | sed -n 's|^[Ll]ocation:.*/tag/\([^[:space:]]*\).*|\1|p' | head -n1 || true)
+            PW_GH_TAG=$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/Openwrt-Passwall/openwrt-passwall/releases/latest" 2>/dev/null \
+                | sed -n 's|.*/tag/\([^/?#]*\).*|\1|p' || true)
+            PW_GH_DIR=$TOP/work/passwall-gh-${PW_GH_TAG:-latest}; mkdir -p "$PW_GH_DIR" "$PW_GH_DIR/bin"
             if [ -n "$PW_GH_TAG" ]; then
                 PW_GH_HTML=$(curl -fsSL "https://github.com/Openwrt-Passwall/openwrt-passwall/releases/expanded_assets/$PW_GH_TAG" 2>/dev/null || true)
-                PW_GH_DIR=$TOP/work/passwall-gh-$PW_GH_TAG; mkdir -p "$PW_GH_DIR"
                 for pat in "25\.12(\+|%2B)_luci-app-passwall-[^\"]+\.apk" "25\.12(\+|%2B)_luci-i18n-passwall-zh-cn-[^\"]+\.apk"; do
                     rel_path=$(printf '%s' "$PW_GH_HTML" | grep -oE "/Openwrt-Passwall/openwrt-passwall/releases/download/$PW_GH_TAG/$pat" | head -n1 || true)
                     if [ -n "$rel_path" ]; then
                         fname=$(basename "$rel_path" | sed 's/^25\.12[^_]*_//')
-                        [ -s "$PW_GH_DIR/$fname" ] || curl -fsSL -o "$PW_GH_DIR/$fname.part" "https://github.com$rel_path" && mv -f "$PW_GH_DIR/$fname.part" "$PW_GH_DIR/$fname" 2>/dev/null || true
+                        [ -s "$PW_GH_DIR/$fname" ] || { curl -fsSL -o "$PW_GH_DIR/$fname.part" "https://github.com$rel_path" && mv -f "$PW_GH_DIR/$fname.part" "$PW_GH_DIR/$fname"; } || true
                     fi
                 done
+            fi
+            # XTLS/Xray-core (arm64 + official SHA2-256 .dgst)
+            XRAY_TAG=$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/XTLS/Xray-core/releases/latest" 2>/dev/null | sed -n 's|.*/tag/\([^/?#]*\).*|\1|p' || true)
+            if [ -n "$XRAY_TAG" ]; then
+                xzip="$TOP/work/Xray-linux-arm64-v8a-$XRAY_TAG.zip"
+                if [ ! -s "$xzip" ] && curl -fsSL -o "$xzip.part" "https://github.com/XTLS/Xray-core/releases/download/$XRAY_TAG/Xray-linux-arm64-v8a.zip" \
+                   && curl -fsSL -o "$xzip.dgst" "https://github.com/XTLS/Xray-core/releases/download/$XRAY_TAG/Xray-linux-arm64-v8a.zip.dgst"; then
+                    xwant=$(awk -F'= ' '/^SHA2-256=/{print $2; exit}' "$xzip.dgst" | tr -d '\r ')
+                    xhave=$( (shasum -a 256 "$xzip.part" 2>/dev/null || sha256sum "$xzip.part") | awk '{print $1}')
+                    [ -n "$xwant" ] && [ "$xhave" = "$xwant" ] && mv -f "$xzip.part" "$xzip" || rm -f "$xzip.part"
+                fi
+                if [ -s "$xzip" ]; then
+                    unzip -oq "$xzip" xray -d "$PW_GH_DIR/bin" && chmod 0755 "$PW_GH_DIR/bin/xray" || true
+                fi
+            fi
+            # SagerNet/sing-box (arm64 musl)
+            SB_TAG=$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/SagerNet/sing-box/releases/latest" 2>/dev/null | sed -n 's|.*/tag/\([^/?#]*\).*|\1|p' || true)
+            if [ -n "$SB_TAG" ]; then
+                sb_ver=${SB_TAG#v}
+                sbtar="$TOP/work/sing-box-$sb_ver-linux-arm64-musl.tar.gz"
+                [ -s "$sbtar" ] || { curl -fsSL -o "$sbtar.part" "https://github.com/SagerNet/sing-box/releases/download/$SB_TAG/sing-box-$sb_ver-linux-arm64-musl.tar.gz" && mv -f "$sbtar.part" "$sbtar"; } || true
+                if [ -s "$sbtar" ]; then
+                    tar -xzf "$sbtar" -C "$PW_GH_DIR/bin" --strip-components=1 "sing-box-$sb_ver-linux-arm64-musl/sing-box" && chmod 0755 "$PW_GH_DIR/bin/sing-box" || true
+                fi
+            fi
+            # HyNetworks/hysteria (arm64)
+            HY2_TAG=$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/HyNetworks/hysteria/releases/latest" 2>/dev/null | sed -n 's|.*/tag/\([^?#]*\).*|\1|p' || true)
+            if [ -n "$HY2_TAG" ]; then
+                hy2_ver=$(printf '%s' "$HY2_TAG" | sed 's|%2[Ff]|/|g; s|^app/||; s|^v||')
+                hy2bin="$TOP/work/hysteria-$hy2_ver-linux-arm64"
+                [ -s "$hy2bin" ] || { curl -fsSL -o "$hy2bin.part" "https://github.com/HyNetworks/hysteria/releases/download/app%2Fv$hy2_ver/hysteria-linux-arm64" && mv -f "$hy2bin.part" "$hy2bin"; } || true
+                if [ -s "$hy2bin" ]; then
+                    cp -f "$hy2bin" "$PW_GH_DIR/bin/hysteria" && chmod 0755 "$PW_GH_DIR/bin/hysteria"
+                fi
             fi
         fi
     fi
@@ -308,6 +343,14 @@ if [ -e /in/openwrt-passwall-build.pem ]; then
         ipt2socks naiveproxy v2ray-plugin xray-plugin simple-obfs-client >/dev/null
     if [ -d /in/passwall-gh ] && ls /in/passwall-gh/*.apk >/dev/null 2>&1; then
         apk add --allow-untrusted /in/passwall-gh/*.apk >/dev/null
+    fi
+    if [ -d /in/passwall-gh/bin ]; then
+        for b in xray sing-box hysteria; do
+            if [ -x "/in/passwall-gh/bin/$b" ] && "/in/passwall-gh/bin/$b" version >/dev/null 2>&1; then
+                cp -f "/in/passwall-gh/bin/$b" "/usr/bin/$b"
+                chmod 0755 "/usr/bin/$b"
+            fi
+        done
     fi
     [ -s /usr/lib/lua/luci/controller/passwall.lua ] && [ -s /usr/share/passwall/app.sh ] || { echo "PassWall install failed" >&2; exit 1; }
 fi

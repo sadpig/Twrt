@@ -159,6 +159,37 @@ if [ -d "${DEVICE_DIR}/files" ]; then
 	rm -f "${OVERLAY_DIR}/.gitkeep"
 fi
 
+# 追平官方 GitHub 最新三大代理内核（Xray-core / Sing-Box musl / Hysteria2），避免 SourceForge 源滞后
+if [ "${INCLUDE_PASSWALL}" = "1" ]; then
+	_ib_xray=""; _ib_sb=""; _ib_hy2=""
+	case "${PKG_ARCH}" in
+		aarch64_*) _ib_xray="Xray-linux-arm64-v8a.zip"; _ib_sb="arm64"; _ib_hy2="hysteria-linux-arm64" ;;
+		x86_64)    _ib_xray="Xray-linux-64.zip";        _ib_sb="amd64"; _ib_hy2="hysteria-linux-amd64" ;;
+	esac
+	if [ -n "${_ib_xray}" ]; then
+		mkdir -p "${OVERLAY_DIR}/usr/bin"
+		_xtag="$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/XTLS/Xray-core/releases/latest" 2>/dev/null | sed -n 's|.*/tag/\([^/?#]*\).*|\1|p' || true)"
+		if [ -n "${_xtag}" ] && curl -fsSL "https://github.com/XTLS/Xray-core/releases/download/${_xtag}/${_ib_xray}" -o "${WORK_DIR}/${_ib_xray}" \
+		   && curl -fsSL "https://github.com/XTLS/Xray-core/releases/download/${_xtag}/${_ib_xray}.dgst" -o "${WORK_DIR}/${_ib_xray}.dgst"; then
+			_xw="$(awk -F'= ' '/^SHA2-256=/{print $2; exit}' "${WORK_DIR}/${_ib_xray}.dgst" | tr -d '\r ')"
+			_xh="$( (sha256sum "${WORK_DIR}/${_ib_xray}" 2>/dev/null || shasum -a 256 "${WORK_DIR}/${_ib_xray}") | awk '{print $1}' )"
+			[ -n "${_xw}" ] && [ "${_xh}" = "${_xw}" ] && unzip -oq "${WORK_DIR}/${_ib_xray}" xray -d "${OVERLAY_DIR}/usr/bin" && chmod 0755 "${OVERLAY_DIR}/usr/bin/xray" || true
+		fi
+		_stag="$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/SagerNet/sing-box/releases/latest" 2>/dev/null | sed -n 's|.*/tag/\([^/?#]*\).*|\1|p' || true)"
+		if [ -n "${_stag}" ]; then
+			_sver="${_stag#v}"
+			if curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/${_stag}/sing-box-${_sver}-linux-${_ib_sb}-musl.tar.gz" -o "${WORK_DIR}/sb.tar.gz"; then
+				tar -xzf "${WORK_DIR}/sb.tar.gz" -C "${OVERLAY_DIR}/usr/bin" --strip-components=1 "sing-box-${_sver}-linux-${_ib_sb}-musl/sing-box" && chmod 0755 "${OVERLAY_DIR}/usr/bin/sing-box" || true
+			fi
+		fi
+		_htag="$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/HyNetworks/hysteria/releases/latest" 2>/dev/null | sed -n 's|.*/tag/\([^?#]*\).*|\1|p' || true)"
+		if [ -n "${_htag}" ]; then
+			_hver="$(printf '%s' "${_htag}" | sed 's|%2[Ff]|/|g; s|^app/||; s|^v||')"
+			curl -fsSL "https://github.com/HyNetworks/hysteria/releases/download/app%2Fv${_hver}/${_ib_hy2}" -o "${OVERLAY_DIR}/usr/bin/hysteria" && chmod 0755 "${OVERLAY_DIR}/usr/bin/hysteria" || true
+		fi
+	fi
+fi
+
 chmod +x \
 	"${OVERLAY_DIR}"/etc/uci-defaults/* \
 	"${OVERLAY_DIR}"/etc/init.d/* \
@@ -166,7 +197,7 @@ chmod +x \
 	"${OVERLAY_DIR}"/usr/lib/twrt/* 2>/dev/null || true
 
 echo "==> [4/5] 汇总软件包列表..."
-PKG_LIST="luci-nginx nginx-ssl nginx-ssl-util nginx-mod-luci uwsgi-luci-support -uhttpd -dnsmasq dnsmasq-full nftables-json kmod-nft-tproxy kmod-nft-socket kmod-nft-offload kmod-tcp-bbr kmod-sched-core kmod-sched tc-tiny luci-app-firewall luci-app-package-manager luci-app-ttyd luci-app-upnp luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn luci-i18n-ttyd-zh-cn luci-i18n-upnp-zh-cn curl wget-ssl ca-bundle bash htop nano openssh-sftp-server zram-swap ethtool"
+PKG_LIST="luci-nginx nginx-ssl nginx-ssl-util nginx-mod-luci uwsgi-luci-support -uhttpd -dnsmasq dnsmasq-full nftables-json kmod-nft-tproxy kmod-nft-socket kmod-nft-offload kmod-tcp-bbr kmod-sched-core kmod-sched tc-tiny luci-app-firewall luci-app-package-manager luci-app-ttyd luci-app-upnp luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn luci-i18n-ttyd-zh-cn luci-i18n-upnp-zh-cn curl wget-ssl ca-bundle bash htop nano jq unzip ip-full openssh-sftp-server zram-swap ethtool"
 
 if [ "${INCLUDE_PASSWALL}" = "1" ]; then
 	PKG_LIST="${PKG_LIST} luci-app-passwall luci-i18n-passwall-zh-cn xray-core sing-box hysteria chinadns-ng geoview"
