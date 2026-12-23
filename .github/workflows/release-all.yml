@@ -10,6 +10,7 @@ on:
     paths-ignore:
       - '**/*.md'
       - '.github/workflows/ci.yml'
+      - 'shared/passwall/enterprise-direct.txt'
       - 'devices/openf50/docs/**'
       - 'devices/openf50/wiki/**'
       - 'devices/openf50/site/**'

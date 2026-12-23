@@ -11,6 +11,7 @@
 #   ./twrt.sh build <device> [step]                        # 编译指定设备 (openwrt-source / openwrt-imagebuilder)
 #   ./twrt.sh apply-live [IP]                              # 将 Twrt 加固、R86S 网卡调优与共享 PassWall 同步到在线 R86S
 #   ./twrt.sh fix-passwall [IP|adb]                        # 推送共享 PassWall 自愈修复与国内直连基线到任意在线设备
+#   ./twrt.sh update-rules [all|IP|adb]                    # 立即触发在线设备批量拉取最新国内与外企直连规则库 (chnlist/chnroute)
 #   ./twrt.sh upgrade-router [IP] [IMG]                    # 将本地 UEFI 镜像上传并保留配置刷入 R86S
 #   ./twrt.sh ota [all|r86s [IP]|openf50] [--check|--dry-run|--backup] # 全设备统一 OTA 升级（含 SHA-256 校验与本地配置备份）
 #====================================================================
@@ -506,6 +507,44 @@ cmd_ota() {
 	cmd_upgrade_router "${router_ip}" "${img_file}"
 }
 
+cmd_update_rules() {
+	local target="${1:-all}"
+	local router_pass="${ROUTER_PASS:-root}"
+
+	if [ "${target}" = "all" ]; then
+		cmd_update_rules 192.168.11.1 || true
+		echo ""
+		cmd_update_rules adb || true
+		return 0
+	fi
+
+	if [ "${target}" = "adb" ]; then
+		if ! (command -v adb >/dev/null 2>&1 && adb devices 2>/dev/null | awk 'NR>1 && $2=="device"{found=1} END{exit !found}'); then
+			echo "==> [OpenF50] 跳过规则更新: 未检测到 ADB 设备。"
+			return 0
+		fi
+		echo "==> [OpenF50] 正在触发 ADB 设备批量更新 PassWall 国内与外企直连规则库..."
+		adb shell 'lua /usr/share/passwall/rule_update.lua log "chnlist,chnroute,chnroute6,gfwlist" 1 && /etc/init.d/passwall restart >/dev/null 2>&1'
+		echo "==> [OpenF50] 规则库更新与热重载完成！"
+		return 0
+	fi
+
+	echo "==> [R86S] 正在触发 root@${target} 批量更新 PassWall 国内与外企直连规则库..."
+	expect -c "
+		set timeout 120
+		spawn ssh -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \"root@${target}\" {
+			lua /usr/share/passwall/rule_update.lua log \"chnlist,chnroute,chnroute6,gfwlist\" 1
+			/etc/init.d/passwall restart >/dev/null 2>&1
+			wc -l /usr/share/passwall/rules/chnlist /usr/share/passwall/rules/chnroute
+		}
+		expect {
+			\"*assword:*\" { send \"${router_pass}\r\"; exp_continue }
+			eof
+		}
+	"
+	echo "==> [R86S] 规则库更新与热重载完成！"
+}
+
 case "${1:-help}" in
 	list)           cmd_list ;;
 	status)         cmd_status "${2:-192.168.11.1}" ;;
@@ -514,11 +553,12 @@ case "${1:-help}" in
 	build)          cmd_build "${2:-r86s}" "${3:-all}" ;;
 	apply-live)     cmd_apply_live "${2:-192.168.11.1}" ;;
 	fix-passwall)   cmd_fix_passwall "${2:-192.168.11.1}" ;;
+	update-rules)   cmd_update_rules "${2:-all}" ;;
 	upgrade-router) cmd_upgrade_router "${2:-192.168.11.1}" "${3:-}" ;;
 	ota)            shift; cmd_ota "$@" ;;
 	*)
 		echo "Twrt 多设备统一管理脚本"
-		echo "用法: $0 {list|status [IP]|sync-upstream [--json]|check|build <device> [step]|apply-live [IP]|fix-passwall [IP|adb]|upgrade-router [IP] [IMG]|ota [all|r86s [IP]|openf50] [--check|--dry-run|--backup]}"
+		echo "用法: $0 {list|status [IP]|sync-upstream [--json]|check|build <device> [step]|apply-live [IP]|fix-passwall [IP|adb]|update-rules [all|IP|adb]|upgrade-router [IP] [IMG]|ota [all|r86s [IP]|openf50] [--check|--dry-run|--backup]}"
 		exit 1
 		;;
 esac

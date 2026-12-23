@@ -1,0 +1,146 @@
+#====================================================================
+# Twrt 外企与国内可直连海外服务域名总表 (shared/passwall/enterprise-direct.txt)
+# 用途:
+#   - 接入 PassWall chnlist_url，每天 04:30 自动批量拉取合并至 /usr/share/passwall/rules/chnlist
+#   - 规则中所有域名由本地宽带 DNS 解析，其解析 IP（含海外机房 IP）自动写入 @psw_chn 走宽带直连
+#   - 严格排除国内受阻站点（Google / YouTube / GitHub / OpenAI / Claude / Telegram / Bing 等仍走代理）
+#   - 后续新增国内可直连的外企域名，只需在此文件追加一行并推送仓库，R86S 与 OpenF50 自动同步
+#====================================================================
+
+# --- 1. Cisco & Webex 会议/协同全家桶 ---
+webex.com
+wbx2.com
+ciscospark.com
+ciscospark.ca
+ciscospark.jp
+webexapis.com
+webexcontent.com
+webexconnect.com
+webex.com.cn
+cisco.com
+cisco.cn
+cisco.com.cn
+ciscoconnectcloud.com
+ciscoccservice.com
+ciscojabbervideo.net
+ciscostatic.com
+meraki.com
+duo.com
+duosecurity.com
+
+# --- 2. Zoom 视频会议 ---
+zoom.us
+zoom.com
+zoom.com.cn
+zoomgov.com
+zoomcdn.com
+zmimps.com
+
+# --- 3. Microsoft 365 / Teams / Azure 企业办公（bing.com 与 github.com 保留在 proxy_host 优先走代理）---
+microsoft.com
+microsoftonline.com
+msauth.net
+msftauth.net
+msftidentity.com
+msidentity.com
+office.com
+office.net
+office365.com
+live.com
+outlook.com
+sharepoint.com
+sharepointonline.com
+teams.microsoft.com
+teams.live.com
+skype.com
+skypeassets.com
+lync.com
+sfbassets.com
+msecnd.net
+msedge.net
+msocdn.com
+msocsp.com
+windows.com
+windows.net
+windowsupdate.com
+visualstudio.com
+vsassets.io
+azure.com
+azure.cn
+azureedge.net
+trafficmanager.net
+
+# --- 4. Apple 服务（apple-relay.apple.com 保留在 proxy_host 优先走代理）---
+apple.com
+icloud.com
+icloud-content.com
+mzstatic.com
+cdn-apple.com
+aaplimg.com
+itunes.com
+me.com
+apple-cloudkit.com
+
+# --- 5. SAP / Oracle / Workday / Salesforce / ServiceNow / DocuSign / Citrix / VMware ---
+sap.com
+ondemand.com
+concursolutions.com
+successfactors.com
+successfactors.eu
+ariba.com
+oracle.com
+oraclecloud.com
+java.com
+netsuite.com
+workday.com
+myworkday.com
+myworkdayjobs.com
+servicenow.com
+service-now.com
+salesforce.com
+force.com
+salesforceliveagent.com
+docusign.com
+docusign.net
+citrix.com
+cloud.com
+vmware.com
+broadcom.com
+
+# --- 6. Adobe / Autodesk / JetBrains / Atlassian / Box ---
+adobe.com
+adobe.io
+adobelogin.com
+typekit.net
+autodesk.com
+jetbrains.com
+atlassian.com
+atlassian.net
+jira.com
+trello.com
+box.com
+boxcdn.net
+
+# --- 7. 企业 SSO 认证与安全网关 ---
+okta.com
+oktacdn.com
+pingidentity.com
+proofpoint.com
+mimecast.com
+zscaler.com
+zscaler.net
+
+# --- 8. 海外硬件、芯片与云厂商官网（国内直连可用）---
+intel.com
+amd.com
+nvidia.com
+dell.com
+hp.com
+lenovo.com
+ibm.com
+qualcomm.com
+arm.com
+synology.com
+qnap.com
+ubnt.com
+ui.com

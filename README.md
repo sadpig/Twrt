@@ -26,10 +26,11 @@ Twrt/
 ├── AGENTS.md                        # 开发维护与校验规范
 │
 ├── shared/                          # ★ 全设备公共层（单一真相源，改一处全设备同步生效）
-│   ├── passwall/                    #   PassWall 26.12 上游 6 文件缺陷自愈 + S90 开机服务 + 国内直连/海外全端口代理基线
+│   ├── passwall/                    #   PassWall 26.12 上游 6 文件缺陷自愈 + S90 开机服务 + 国内/外企直连基线
 │   │   ├── twrt-passwall-fix
 │   │   ├── twrt-passwall-fix.init
-│   │   └── passwall-defaults.sh
+│   │   ├── passwall-defaults.sh
+│   │   └── enterprise-direct.txt    #   外企与国内直连海外服务域名总表（Webex/Cisco/Zoom/M365/SAP 等，自动每日同步）
 │   └── openwrt-common/              #   标准 OpenWrt 源码编译公共层（OpenWrt 25.12、FullCone、BBR+FQ、Nginx+Vantage、安全加固）
 │       ├── settings.ini / .config / diy.sh
 │       ├── patches/                 #   公共 OpenWrt 底层补丁
