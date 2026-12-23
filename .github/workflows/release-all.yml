@@ -157,7 +157,7 @@ jobs:
           cat > release_notes.md <<EOF
           ### Twrt ${{ matrix.device.name }} — ${{ env.TAG_VERSION }}
           - **编译时间**：${{ env.BUILD_DATE }} (CST)
-          - **上游基线**：OpenWrt \`openwrt-25.12\` (Linux 6.12 LTS)
+          - **上游基线**：官方 OpenWrt \`openwrt-25.12\` (Linux 6.12 LTS · 原生 \`apk\` 包管理器 · 零第三方综合大源)
           - **默认管理地址**：\`${{ matrix.device.default_ip }}/24\`（用户名 \`root\`，默认密码 \`root\`）
           - **共享与内置能力**：\`shared/passwall\`（PassWall 26.12 上游缺陷开机自愈 + 国内直连 / 海外全端口代理 + DoH）、\`twrt-upgrade\`（免 API 限流 OTA 升级）、设备硬件调优脚本
           - **升级方式**：设备终端运行 \`twrt-upgrade\` 或在电脑端运行 \`./twrt.sh ota ${{ matrix.device.default_ip }}\`

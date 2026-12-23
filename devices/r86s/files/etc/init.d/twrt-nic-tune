@@ -1,0 +1,20 @@
+#!/bin/sh /etc/rc.common
+# Twrt R86S: 开机启用多队列网卡硬件卸载并调用 /usr/sbin/twrt-nic-tune（独立于第三方 autocore）
+
+START=98
+
+start() {
+	if command -v ethtool >/dev/null 2>&1; then
+		for i in $(ip -o link show | awk -F': ' '/eth[0-9]+/ {print $2}' | cut -d'@' -f1); do
+			ethtool -K "$i" rx-checksum on 2>/dev/null || true
+			ethtool -K "$i" tx-checksum-ip-generic on 2>/dev/null || {
+				ethtool -K "$i" tx-checksum-ipv4 on 2>/dev/null || true
+				ethtool -K "$i" tx-checksum-ipv6 on 2>/dev/null || true
+			}
+			ethtool -K "$i" tx-scatter-gather on 2>/dev/null || true
+			ethtool -K "$i" gso on 2>/dev/null || true
+			ethtool -K "$i" tso on 2>/dev/null || true
+		done
+	fi
+	[ -x /usr/sbin/twrt-nic-tune ] && /usr/sbin/twrt-nic-tune >/dev/null 2>&1 || true
+}

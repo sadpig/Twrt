@@ -24,11 +24,11 @@ import json, sys
 data = json.load(open(sys.argv[1], encoding="utf-8"))
 up = data.get("upstream", {})
 print(f"Twrt 仓库: {data['repo']}  (上游官方 OpenWrt: {up.get('repo', 'https://github.com/openwrt/openwrt')} @ {up.get('branch', 'openwrt-25.12')})\n")
-print(f"{'ID':<12} {'架构':<10} {'构建引擎':<16} {'默认IP':<15} {'Release前缀':<12} {'状态':<6} 设备名称")
-print("-" * 92)
+print(f"{'ID':<12} {'架构':<10} {'包管理':<8} {'构建引擎':<16} {'默认IP':<15} {'Release前缀':<12} {'状态':<6} 设备名称")
+print("-" * 100)
 for d in data["devices"]:
     st = "启用" if d.get("enabled", True) else "停用"
-    print(f"{d['id']:<12} {d['arch']:<10} {d['engine']:<16} {d.get('default_ip','-'):<15} {d['release_prefix']:<12} {st:<6} {d['name']}")
+    print(f"{d['id']:<12} {d['arch']:<10} {d.get('pkg_manager','apk'):<8} {d['engine']:<16} {d.get('default_ip','-'):<15} {d['release_prefix']:<12} {st:<6} {d['name']}")
 PY
 }
 
@@ -112,6 +112,12 @@ cmd_apply_live() {
 		expect eof
 
 		spawn scp -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \
+			\"${r86s_files}/etc/init.d/twrt-nic-tune\" \
+			\"root@${router_ip}:/etc/init.d/twrt-nic-tune\"
+		expect \"*assword:*\" { send \"${router_pass}\r\" }
+		expect eof
+
+		spawn scp -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \
 			\"${common_files}/etc/uci-defaults/99-twrt-security\" \
 			\"root@${router_ip}:/tmp/99-twrt-security\"
 		expect \"*assword:*\" { send \"${router_pass}\r\" }
@@ -120,7 +126,7 @@ cmd_apply_live() {
 	expect -c "
 		set timeout 120
 		spawn ssh -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \"root@${router_ip}\" {
-			chmod +x /usr/sbin/twrt-upgrade /usr/sbin/twrt-nic-tune /usr/sbin/twrt-passwall-fix /usr/lib/twrt/passwall-defaults.sh /etc/hotplug.d/net/50-twrt-nic-tuning /etc/init.d/twrt-passwall-fix
+			chmod +x /usr/sbin/twrt-upgrade /usr/sbin/twrt-nic-tune /usr/sbin/twrt-passwall-fix /usr/lib/twrt/passwall-defaults.sh /etc/hotplug.d/net/50-twrt-nic-tuning /etc/init.d/twrt-nic-tune /etc/init.d/twrt-passwall-fix
 			pw_cfg_before=\$(md5sum /etc/config/passwall 2>/dev/null | awk '{print \$1}' || true)
 			pw_fix_out=\$(/usr/sbin/twrt-passwall-fix 2>&1 || true)
 			[ -n \"\$pw_fix_out\" ] && echo \"\$pw_fix_out\"
@@ -131,25 +137,26 @@ cmd_apply_live() {
 			sed -i \"s/menuentry \\\"Kwrt/menuentry \\\"Twrt/g\" /boot/grub/grub.cfg 2>/dev/null || true
 			sed -i \"/openwrt\\.ai/d; /kiddin9\\/Kwrt/d; /t\\.me\\/opkwrt/d\" /www/luci-static/resources/view/status/include/10_system.js 2>/dev/null || true
 
-			for svc in haproxy fastnet kulicloud linkease-app-entry quickstart startdhns upnpd miniupnpd aria2; do
-				/etc/init.d/\$svc stop 2>/dev/null || true
-				/etc/init.d/\$svc disable 2>/dev/null || true
-			done
-			opkg remove --force-depends \
-				app-meta-fastnet luci-i18n-fastnet-zh-cn luci-app-fastnet fastnet \
-				linkease-app-entry luci-lib-linkeaseauth \
-				luci-app-kulicloud \
-				luci-app-quickstart quickstart luci-app-istorex luci-app-store luci-mod-dashboard \
-				haproxy luci-app-gpsysupgrade aria2-openssl \
-				ruby-bigdecimal ruby-date ruby-digest ruby-enc ruby-io-nonblock ruby-io-wait \
-				ruby-ipaddr ruby-openssl ruby-pstore ruby-psych ruby-socket ruby-stringio ruby-yaml \
-				ruby libruby3.4 2>/dev/null || true
-			rm -rf /etc/config/fastnet /etc/config/kulicloud /etc/config/quickstart /etc/config/istore /etc/config/istorex /etc/config/linkease_app_entry /etc/config/*-opkg /etc/config/*.backup /etc/nginx/*-opkg 2>/dev/null || true
-
-			sed -i \"s/, kmod-hwmon-pwmfan//g; s/, kmod-nft-nat6//g\" /usr/lib/opkg/status 2>/dev/null || true
-			if grep -A 3 \"^Package: smartdns\$\" /usr/lib/opkg/status 2>/dev/null | grep -q \"Version:.*_rc\"; then
-				sed -i \"/^Package: smartdns\$/,/^$/d\" /usr/lib/opkg/status
-				opkg install smartdns 2>/dev/null || true
+			if command -v opkg >/dev/null 2>&1; then
+				for svc in haproxy fastnet kulicloud linkease-app-entry quickstart startdhns upnpd miniupnpd aria2; do
+					/etc/init.d/\$svc stop 2>/dev/null || true
+					/etc/init.d/\$svc disable 2>/dev/null || true
+				done
+				opkg remove --force-depends \
+					app-meta-fastnet luci-i18n-fastnet-zh-cn luci-app-fastnet fastnet \
+					linkease-app-entry luci-lib-linkeaseauth \
+					luci-app-kulicloud \
+					luci-app-quickstart quickstart luci-app-istorex luci-app-store luci-mod-dashboard \
+					haproxy luci-app-gpsysupgrade aria2-openssl \
+					ruby-bigdecimal ruby-date ruby-digest ruby-enc ruby-io-nonblock ruby-io-wait \
+					ruby-ipaddr ruby-openssl ruby-pstore ruby-psych ruby-socket ruby-stringio ruby-yaml \
+					ruby libruby3.4 2>/dev/null || true
+				rm -rf /etc/config/fastnet /etc/config/kulicloud /etc/config/quickstart /etc/config/istore /etc/config/istorex /etc/config/linkease_app_entry /etc/config/*-opkg /etc/config/*.backup /etc/nginx/*-opkg 2>/dev/null || true
+				sed -i \"s/, kmod-hwmon-pwmfan//g; s/, kmod-nft-nat6//g\" /usr/lib/opkg/status 2>/dev/null || true
+				if grep -A 3 \"^Package: smartdns\$\" /usr/lib/opkg/status 2>/dev/null | grep -q \"Version:.*_rc\"; then
+					sed -i \"/^Package: smartdns\$/,/^$/d\" /usr/lib/opkg/status
+					opkg install smartdns 2>/dev/null || true
+				fi
 			fi
 
 			/etc/init.d/sysctl restart 2>/dev/null || true

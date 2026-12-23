@@ -52,6 +52,7 @@ sh -n \
 	shared/openwrt-common/files/etc/uci-defaults/99-twrt-security \
 	shared/openwrt-common/files/usr/sbin/twrt-upgrade \
 	devices/r86s/files/usr/sbin/twrt-nic-tune \
+	devices/r86s/files/etc/init.d/twrt-nic-tune \
 	devices/r86s/files/etc/hotplug.d/net/50-twrt-nic-tuning \
 	devices/openf50/openwrt/build-rootfs.sh \
 	devices/openf50/openwrt/luci-overlay/etc/uci-defaults/91-openf50-luci \

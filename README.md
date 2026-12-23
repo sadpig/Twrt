@@ -9,10 +9,10 @@
 
 ## 一、 当前支持设备
 
-| 设备 ID | 适用硬件 | 架构 | 构建引擎 | 默认管理 IP | Release 标签规则 | 详细说明 |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`r86s`** | R86S 软路由（N5105 + 双 10G `mlx4` + 双 2.5G `igc` + 1G `igb`） | `x86_64` | `openwrt-source` (OpenWrt 25.12 源码全编译) | `192.168.11.1/24` (`root`/`root`) | `r86s-vYYYY.MM.DD` | [`devices/r86s/README.md`](devices/r86s/README.md) |
-| **`openf50`** | ZTE F50 / MU300 / U30 Air / V50 随身 Wi-Fi（Unisoc UMS9620） | `aarch64` | `openf50-rootfs` (OpenWrt 25.12.5 + 5.4/6.18/7.2 多内核 + Magisk) | `192.168.77.1` / `78.1` / `79.1` | `vYYYY.MM.DD` (`Latest`) | [`devices/openf50/README.md`](devices/openf50/README.md) |
+| 设备 ID | 适用硬件 | 架构 | 包管理 | 构建引擎 | 默认管理 IP | Release 标签规则 | 详细说明 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **`r86s`** | R86S 软路由（N5105 + 双 10G `mlx4` + 双 2.5G `igc` + 1G `igb`） | `x86_64` | **`apk`** | `openwrt-source` (纯官方 OpenWrt 25.12 源码编译) | `192.168.11.1/24` (`root`/`root`) | `r86s-vYYYY.MM.DD` | [`devices/r86s/README.md`](devices/r86s/README.md) |
+| **`openf50`** | ZTE F50 / MU300 / U30 Air / V50 随身 Wi-Fi（Unisoc UMS9620） | `aarch64` | **`apk`** | `openf50-rootfs` (官方 OpenWrt 25.12.5 + 5.4/6.18/7.2 多内核 + Magisk) | `192.168.77.1` / `78.1` / `79.1` | `vYYYY.MM.DD` (`Latest`) | [`devices/openf50/README.md`](devices/openf50/README.md) |
 
 ---
 
@@ -64,9 +64,10 @@ Twrt/
 - **`subscribe.lua`**：兼容机场订阅中的 `insecure=true/false` 布尔写法及 `allowInsecure` 大小写。
 - **国内直连 + 海外全端口代理基线（`passwall-defaults.sh`）**：严格保留用户开关、节点与订阅；确保所有国内 IP 与国内网站（`chnroute` / `chnroute6` / `chnlist`）100% 直连宽带，海外全端口（`1:65535`）走加密 DoH + 代理，并每日 `04:30` 自动更新规则库。
 
-### 2. R86S 专属加固与硬件性能调优（`shared/openwrt-common/` + `devices/r86s/`）
-- 安全收口：写入加密 `root` 默认密码哈希（`root`）；禁用后台静默 `opkg` 升级；移除 `fastnet` / `linkease-app-entry` / `haproxy` / `kulicloud` / `istorex` 等冗余推广包；`ttyd` 仅绑定 `@lan`、Nginx 80/443 启用 `restrict_locally`、开启 `rebind_protection='1'`、默认关闭 UPnP。
-- 性能调优：内置 `kmod-sched` + `tc-tiny` 解锁 **BBR+FQ 原生 Pacing**；关闭 Intel `igc`/`igb` PCIe ASPM 与 EEE 根治 `eth2` 闪断掉速 100M；开启 `rx-udp-gro-forwarding`、Ring `4096`、1:1 MSI-X IRQ-XPS 绑核与 Conntrack 宽松窗口校验。
+### 2. 纯官方 OpenWrt 25.12 + APK 与 R86S 硬件性能调优（`shared/openwrt-common/` + `devices/r86s/`）
+- **彻底去第三方大源耦合**：完全剥离 `kiddin9` / `dl.openwrt.ai` / `my-default-settings` / 旧 `opkg`，统一使用官方 OpenWrt (`https://github.com/openwrt/openwrt`, `openwrt-25.12`) + 原生 **`apk`** + 官方 PassWall / Vantage / DiskMan / PartExp，R86S 与 OpenF50 技术栈全面统一。
+- **安全加固**：写入加密 `root` 默认密码哈希（`root`）；`ttyd` 仅绑定 `@lan`、Nginx 80/443 启用 `restrict_locally`、开启 `rebind_protection='1'`、默认关闭 UPnP。
+- **R86S 性能调优**：独立启动服务 `S98twrt-nic-tune` + 热插拔钩子；内置 `kmod-sched` + `tc-tiny` 解锁 **BBR+FQ 原生 Pacing**；关闭 Intel `igc`/`igb` PCIe ASPM 与 EEE 根治 `eth2` 闪断掉速 100M；开启 `rx-udp-gro-forwarding`、Ring `4096`、1:1 MSI-X IRQ-XPS 绑核、CPU `powersave + balance_power` 温控与 Conntrack 宽松窗口校验。
 
 ---
 

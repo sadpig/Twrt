@@ -103,53 +103,37 @@ fi
 uci -q set network.globals.packet_steering='0'
 uci -q delete network.globals.steering_flows 2>/dev/null || true
 
-# 11. 默认启用 Vantage 主题并将诊断目标设为国内可达地址
+# 11. 默认启用 Vantage 主题与简体中文（保留用户自定义语言）并将诊断目标设为国内可达地址
 if [ -d /usr/share/ucode/luci/template/themes/vantage ]; then
 	uci -q set luci.main.mediaurlbase='/luci-static/vantage'
 fi
 if [ -f /etc/config/luci ]; then
+	cur_lang="$(uci -q get luci.main.lang)"
+	if [ -z "$cur_lang" ] || [ "$cur_lang" = "auto" ]; then
+		uci -q set luci.main.lang='zh_cn'
+	fi
 	uci -q set luci.diag.dns='baidu.com'
 	uci -q set luci.diag.ping='223.5.5.5'
 	uci -q set luci.diag.route='223.5.5.5'
 fi
 
-# 12. 清理 opkg.auto 中残留推广包并锁定核心系统包
-if [ -f /etc/config/opkg ]; then
-	for pkg in base-files my-default-settings luci-mod-dashboard app-meta-fastnet fastnet luci-app-fastnet luci-i18n-fastnet-zh-cn linkease-app-entry luci-lib-linkeaseauth luci-app-kulicloud haproxy quickstart luci-app-quickstart luci-app-istorex luci-app-store aria2-openssl ruby libruby3.4 ruby-bigdecimal ruby-date ruby-digest ruby-enc ruby-io-nonblock ruby-io-wait ruby-ipaddr ruby-openssl ruby-pstore ruby-psych ruby-socket ruby-stringio ruby-yaml; do
-		uci -q del_list opkg.auto.ipkg="$pkg" 2>/dev/null || true
-		uci -q del_list opkg.ignore.ipkg="$pkg" 2>/dev/null || true
-		uci -q add_list opkg.ignore.ipkg="$pkg"
-	done
+# 12. 兼容清理历史 opkg 设备的推广包配置并锁定旧核心包（纯官方 apk 固件自动跳过）
+if command -v opkg >/dev/null 2>&1; then
+	if [ -f /etc/config/opkg ]; then
+		for pkg in base-files my-default-settings luci-mod-dashboard app-meta-fastnet fastnet luci-app-fastnet luci-i18n-fastnet-zh-cn linkease-app-entry luci-lib-linkeaseauth luci-app-kulicloud haproxy quickstart luci-app-quickstart luci-app-istorex luci-app-store aria2-openssl ruby libruby3.4 ruby-bigdecimal ruby-date ruby-digest ruby-enc ruby-io-nonblock ruby-io-wait ruby-ipaddr ruby-openssl ruby-pstore ruby-psych ruby-socket ruby-stringio ruby-yaml; do
+			uci -q del_list opkg.auto.ipkg="$pkg" 2>/dev/null || true
+			uci -q del_list opkg.ignore.ipkg="$pkg" 2>/dev/null || true
+			uci -q add_list opkg.ignore.ipkg="$pkg"
+		done
+	fi
+	opkg flag hold base-files my-default-settings firewall4 2>/dev/null || true
 fi
-opkg flag hold base-files my-default-settings firewall4 2>/dev/null || true
 
-# 13. 若当前设备层提供了硬件网卡调优脚本 (/usr/sbin/twrt-nic-tune)，接管 autocore 并立即生效
+# 13. 若当前设备层提供了硬件网卡调优脚本 (/usr/sbin/twrt-nic-tune)，启用独立服务并立即生效
 if [ -f /usr/sbin/twrt-nic-tune ]; then
-	chmod 755 /usr/sbin/twrt-nic-tune /etc/hotplug.d/net/50-twrt-nic-tuning 2>/dev/null || true
-	if [ -f /etc/init.d/autocore ]; then
-		cat > /etc/init.d/autocore << 'EOF'
-#!/bin/sh /etc/rc.common
-# Copyright (C) 2017 lean <coolsnowwolf@gmail.com>
-# Twrt: 多队列网卡硬件卸载与调优统一由 /usr/sbin/twrt-nic-tune 执行
-
-START=99
-
-start() {
-	for i in $(ip address | awk -F ': ' '/eth[0-9]+/ {print $2}' | grep -v '@' | xargs)
-	do
-		ethtool -K "$i" rx-checksum on
-		ethtool -K "$i" tx-checksum-ip-generic on || {
-			ethtool -K "$i" tx-checksum-ipv4 on
-			ethtool -K "$i" tx-checksum-ipv6 on
-		}
-		ethtool -K "$i" tx-scatter-gather on
-		ethtool -K "$i" gso on
-		ethtool -K "$i" tso on
-	done
-	[ -x /usr/sbin/twrt-nic-tune ] && /usr/sbin/twrt-nic-tune
-} >"/dev/null" 2>&1
-EOF
-		chmod 755 /etc/init.d/autocore
+	chmod 755 /usr/sbin/twrt-nic-tune /etc/init.d/twrt-nic-tune /etc/hotplug.d/net/50-twrt-nic-tuning 2>/dev/null || true
+	if [ -x /etc/init.d/twrt-nic-tune ]; then
+		/etc/init.d/twrt-nic-tune enable 2>/dev/null || true
 	fi
 	# 清理早期残留于 /etc/rc.local 中与 twrt-nic-tune 冲突的手工调优片段（performance 锁频与 8192 Ring）
 	if [ -f /etc/rc.local ] && grep -q "lock CPU governor to performance" /etc/rc.local 2>/dev/null; then
@@ -185,7 +169,7 @@ rm -f /etc/sysctl.d/98-twrt-r86s.conf 2>/dev/null || true
 if [ -f /etc/sysupgrade.conf ]; then
 	sed -i '/^\/etc\/sysctl\.d\/98-twrt-r86s\.conf$/d' /etc/sysupgrade.conf 2>/dev/null || true
 fi
-for p in /etc/mihomo/ /etc/config/kuli-helper /etc/sysctl.d/98-twrt-network.conf /etc/hotplug.d/net/50-twrt-nic-tuning /usr/sbin/twrt-nic-tune /usr/sbin/twrt-passwall-fix /usr/lib/twrt/passwall-defaults.sh /etc/init.d/twrt-passwall-fix; do
+for p in /etc/mihomo/ /etc/config/kuli-helper /etc/sysctl.d/98-twrt-network.conf /etc/hotplug.d/net/50-twrt-nic-tuning /etc/init.d/twrt-nic-tune /usr/sbin/twrt-nic-tune /usr/sbin/twrt-passwall-fix /usr/lib/twrt/passwall-defaults.sh /etc/init.d/twrt-passwall-fix; do
 	grep -qxF "$p" /etc/sysupgrade.conf 2>/dev/null || echo "$p" >> /etc/sysupgrade.conf
 done
 
@@ -265,8 +249,8 @@ EOF
 
 sysctl -e -p /etc/sysctl.d/98-twrt-network.conf >/dev/null 2>&1 || true
 
-# 16. 修补 package-manager.js：过滤 hold 锁定包及 my-default-settings，多源同名包取最高版本
-if [ -f /www/luci-static/resources/view/package-manager.js ]; then
+# 16. 仅在历史 opkg 固件中修补旧版 package-manager.js（纯官方 apk 固件原生无此问题）
+if command -v opkg >/dev/null 2>&1 && [ -f /www/luci-static/resources/view/package-manager.js ]; then
 	sed -i \
 		-e "s/if (!isPkgInstalled(inst) || pkg\.name\.includes('busybox')/if (!isPkgInstalled(inst) || inst.hold || pkg.name.includes('busybox') || pkg.name.includes('my-default-settings')/" \
 		-e "s/else if (isPkgInstalled(inst) && compareVersion(pkg\.version, inst\.version) > 0)/else if (isPkgInstalled(inst) \&\& !inst.hold \&\& compareVersion(pkg.version, inst.version) > 0)/" \
