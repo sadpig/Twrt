@@ -26,10 +26,12 @@ for d in devices:
     seen.add(did)
     p = root / d["path"]
     assert p.is_dir(), f"missing device dir: {p}"
-    assert d["engine"] in ("openwrt-source", "openf50-rootfs"), f"unknown engine: {d['engine']}"
+    assert d["engine"] in ("openwrt-source", "openwrt-imagebuilder", "openf50-rootfs"), f"unknown engine: {d['engine']}"
     if d["engine"] == "openwrt-source":
         for req in ("settings.ini", ".config"):
             assert (p / req).is_file(), f"missing {p / req}"
+    elif d["engine"] == "openwrt-imagebuilder":
+        assert (p / "settings.ini").is_file(), f"missing {p / 'settings.ini'}"
     elif d["engine"] == "openf50-rootfs":
         assert (p / "openwrt" / "build-rootfs.sh").is_file(), f"missing {p / 'openwrt/build-rootfs.sh'}"
 print(f"OK: validated {len(devices)} registered devices: {', '.join(d['id'] for d in devices)}")
@@ -40,6 +42,8 @@ bash -n \
 	twrt.sh \
 	build.sh \
 	scripts/build-openwrt-source.sh \
+	scripts/build-openwrt-imagebuilder.sh \
+	scripts/sync-upstream.sh \
 	scripts/check-repo.sh \
 	shared/openwrt-common/diy.sh \
 	devices/r86s/diy.sh \

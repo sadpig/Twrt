@@ -1,0 +1,6 @@
+# 该设备额外需要安装或移除的软件包（每行一个，以 - 开头表示排除，# 为注释）
+# 公共基础包（Nginx+LuCI、Vantage、PassWall、BBR+FQ、Dnsmasq-full 等）已由构建引擎自动包含
+# 示例:
+# kmod-r8125
+# luci-app-samba4
+# luci-i18n-samba4-zh-cn

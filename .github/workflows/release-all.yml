@@ -46,6 +46,8 @@ jobs:
     outputs:
       openwrt_devices: ${{ steps.discover.outputs.openwrt_devices }}
       has_openwrt: ${{ steps.discover.outputs.has_openwrt }}
+      ib_devices: ${{ steps.discover.outputs.ib_devices }}
+      has_ib: ${{ steps.discover.outputs.has_ib }}
       run_openf50: ${{ steps.discover.outputs.run_openf50 }}
     steps:
       - uses: actions/checkout@v4
@@ -62,9 +64,12 @@ jobs:
               if not devs:
                   sys.exit(f"unknown or disabled device id: {pick}")
           owrt = [d for d in devs if d["engine"] == "openwrt-source"]
+          ib = [d for d in devs if d["engine"] == "openwrt-imagebuilder"]
           f50 = any(d["engine"] == "openf50-rootfs" for d in devs)
           print("openwrt_devices=" + json.dumps(owrt, ensure_ascii=False))
           print("has_openwrt=" + ("true" if owrt else "false"))
+          print("ib_devices=" + json.dumps(ib, ensure_ascii=False))
+          print("has_ib=" + ("true" if ib else "false"))
           print("run_openf50=" + ("true" if f50 else "false"))
           PY
 
@@ -179,6 +184,61 @@ jobs:
           prerelease: false
           make_latest: ${{ matrix.device.make_latest }}
 
+      - name: Clean Up Old Releases For This Device (Keep Latest 10)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PREFIX: ${{ matrix.device.release_prefix }}
+        run: |
+          old_tags="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq --arg p "$PREFIX" '[.[] | select(.tag_name | startswith($p))] | .[10:] | .[].tag_name')"
+          for t in $old_tags; do
+            echo "==> 清理旧版本 Release: $t"
+            gh release delete "$t" -R "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
+          done
+
+  build-openwrt-imagebuilder:
+    name: Build ImageBuilder (${{ matrix.device.id }} / ${{ matrix.device.arch }})
+    needs: plan
+    if: needs.plan.outputs.has_ib == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        device: ${{ fromJSON(needs.plan.outputs.ib_devices) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set Build Version
+        run: |
+          echo "TAG_VERSION=${{ matrix.device.release_prefix }}$(date +'%Y.%m.%d')" >> "$GITHUB_ENV"
+          echo "BUILD_DATE=$(date +'%Y-%m-%d %H:%M:%S')" >> "$GITHUB_ENV"
+      - name: Install ImageBuilder Host Dependencies
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y build-essential libncurses5-dev gawk git libssl-dev gettext zlib1g-dev swig unzip time rsync zstd file python3 curl
+      - name: Assemble Firmware via Official OpenWrt ImageBuilder
+        run: |
+          chmod +x ./scripts/build-openwrt-imagebuilder.sh
+          ./scripts/build-openwrt-imagebuilder.sh "${{ matrix.device.id }}" "${{ runner.temp }}/ib-${{ matrix.device.id }}"
+      - name: Organize Release Files
+        run: |
+          mkdir -p release_files
+          cp -f "${{ runner.temp }}/ib-${{ matrix.device.id }}/out/"* release_files/ 2>/dev/null || true
+          (cd release_files && sha256sum *.img.gz *.bin *.tar.gz 2>/dev/null > sha256sums || true)
+          ls -lh release_files/
+          cat > release_notes.md <<EOF
+          ### Twrt ${{ matrix.device.name }} — ${{ env.TAG_VERSION }}
+          - **编译时间**：${{ env.BUILD_DATE }} (CST)
+          - **构建方式**：官方 OpenWrt 25.12 APK ImageBuilder 极速装配
+          - **内置扩展**：\`shared/passwall\`（PassWall 26.12 上游缺陷开机自愈 + 国内直连 / 海外全端口代理）、Vantage 中文控制台、Twrt 安全加固与 BBR+FQ
+          EOF
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG_VERSION }}
+          name: "Twrt ${{ matrix.device.id }} ${{ env.TAG_VERSION }} (${{ matrix.device.arch }})"
+          body_path: release_notes.md
+          files: release_files/*
+          prerelease: false
+          make_latest: ${{ matrix.device.make_latest }}
       - name: Clean Up Old Releases For This Device (Keep Latest 10)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

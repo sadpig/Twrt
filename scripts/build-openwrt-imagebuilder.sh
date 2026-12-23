@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+#====================================================================
+# Twrt 极速 ImageBuilder 构建引擎 (scripts/build-openwrt-imagebuilder.sh)
+# 适用设备: devices.json 中 engine="openwrt-imagebuilder" 的官方支持路由器
+# 特性:
+#   - 基于官方 OpenWrt 25.12.x ImageBuilder (APK) 3 分钟极速装配完整可刷机固件
+#   - 自动校验官方 sha256sums，自动集成官方 PassWall APK 源 (固定公钥指纹) + Vantage 主题
+#   - 自动注入 shared/openwrt-common/files + shared/passwall (含 S90twrt-passwall-fix) + devices/<id>/files
+# 用法:
+#   scripts/build-openwrt-imagebuilder.sh <device_id> [work_dir]
+#====================================================================
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+COMMON_FILES="${ROOT_DIR}/shared/openwrt-common/files"
+SHARED_PW="${ROOT_DIR}/shared/passwall"
+
+DEVICE_ID="${1:?用法: $0 <device_id> [work_dir]}"
+DEVICE_DIR="${ROOT_DIR}/devices/${DEVICE_ID}"
+WORK_DIR="${2:-${ROOT_DIR}/work-ib-${DEVICE_ID}}"
+
+if [ ! -d "${DEVICE_DIR}" ] || [ ! -f "${DEVICE_DIR}/settings.ini" ]; then
+	echo "错误: 找不到 ImageBuilder 设备配置 ${DEVICE_DIR}/settings.ini" >&2
+	exit 1
+fi
+
+# 从 devices.json 读取默认官方 OpenWrt release 版本
+DEFAULT_OWRT_VER="$(python3 - "${ROOT_DIR}/devices.json" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+print(data.get("upstream", {}).get("rootfs_release", "25.12.5"))
+PY
+)"
+
+# 加载设备参数 (必填: OWRT_TARGET, OWRT_SUBTARGET, OWRT_PROFILE, PKG_ARCH)
+OWRT_VER="${DEFAULT_OWRT_VER}"
+OWRT_TARGET=""
+OWRT_SUBTARGET=""
+OWRT_PROFILE=""
+PKG_ARCH=""
+LAN_IP="192.168.11.1"
+ROOTFS_PARTSIZE=""
+INCLUDE_PASSWALL="1"
+INCLUDE_VANTAGE="1"
+
+# shellcheck source=/dev/null
+source "${DEVICE_DIR}/settings.ini"
+
+for req in OWRT_TARGET OWRT_SUBTARGET OWRT_PROFILE PKG_ARCH; do
+	if [ -z "${!req}" ]; then
+		echo "错误: ${DEVICE_DIR}/settings.ini 缺少必填项 ${req}" >&2
+		exit 1
+	fi
+done
+
+mkdir -p "${WORK_DIR}"
+IB_BASE_URL="https://downloads.openwrt.org/releases/${OWRT_VER}/targets/${OWRT_TARGET}/${OWRT_SUBTARGET}"
+IB_NAME="openwrt-imagebuilder-${OWRT_VER}-${OWRT_TARGET}-${OWRT_SUBTARGET}.Linux-x86_64"
+IB_TAR="${WORK_DIR}/${IB_NAME}.tar.zst"
+IB_DIR="${WORK_DIR}/${IB_NAME}"
+OUT_DIR="${WORK_DIR}/out"
+
+echo "==> [1/5] 下载并校验官方 OpenWrt ${OWRT_VER} ImageBuilder (${OWRT_TARGET}/${OWRT_SUBTARGET})..."
+curl -fsSL "${IB_BASE_URL}/sha256sums" -o "${WORK_DIR}/ib.sha256sums"
+WANT_SHA="$(awk -v f="${IB_NAME}.tar.zst" '{ n=$2; sub(/^\*/, "", n); if (n == f) { print $1; exit } }' "${WORK_DIR}/ib.sha256sums")"
+if [ -z "${WANT_SHA}" ]; then
+	echo "错误: 未在官方 sha256sums 中找到 ${IB_NAME}.tar.zst" >&2
+	exit 1
+fi
+if [ ! -f "${IB_TAR}" ] || [ "$( (sha256sum "${IB_TAR}" 2>/dev/null || shasum -a 256 "${IB_TAR}") | awk '{print $1}' )" != "${WANT_SHA}" ]; then
+	curl -fL "${IB_BASE_URL}/${IB_NAME}.tar.zst" -o "${IB_TAR}"
+	HAVE_SHA="$( (sha256sum "${IB_TAR}" 2>/dev/null || shasum -a 256 "${IB_TAR}") | awk '{print $1}' )"
+	[ "${HAVE_SHA}" = "${WANT_SHA}" ] || { echo "错误: ImageBuilder SHA-256 校验失败！" >&2; exit 1; }
+fi
+
+rm -rf "${IB_DIR}" "${OUT_DIR}"
+tar --zstd -xf "${IB_TAR}" -C "${WORK_DIR}"
+
+echo "==> [2/5] 配置官方 PassWall APK 软件源与 Vantage 离线包..."
+mkdir -p "${IB_DIR}/packages" "${IB_DIR}/keys"
+REPOS_FILE="${IB_DIR}/repositories"
+[ -f "${IB_DIR}/repositories.conf" ] && REPOS_FILE="${IB_DIR}/repositories.conf"
+
+if [ "${INCLUDE_PASSWALL}" = "1" ]; then
+	PW_PEM="${WORK_DIR}/openwrt-passwall-build.pem"
+	PW_PEM_SHA="52802b143489214e13b78f96599a147a638205cc22d9dd6d71229504e38ddc00"
+	if [ ! -s "${PW_PEM}" ]; then
+		curl -fL "https://master.dl.sourceforge.net/project/openwrt-passwall-build/apk.pub" -o "${PW_PEM}"
+	fi
+	HAVE_PW_SHA="$( (sha256sum "${PW_PEM}" 2>/dev/null || shasum -a 256 "${PW_PEM}") | awk '{print $1}' )"
+	[ "${HAVE_PW_SHA}" = "${PW_PEM_SHA}" ] || { echo "错误: PassWall APK 公钥指纹不匹配！" >&2; exit 1; }
+	cp -f "${PW_PEM}" "${IB_DIR}/keys/openwrt-passwall-build.pem"
+	if ! grep -q "openwrt-passwall-build" "${REPOS_FILE}" 2>/dev/null; then
+		{
+			echo "https://master.dl.sourceforge.net/project/openwrt-passwall-build/snapshots/packages/${PKG_ARCH}/passwall_luci/packages.adb"
+			echo "https://master.dl.sourceforge.net/project/openwrt-passwall-build/snapshots/packages/${PKG_ARCH}/passwall_packages/packages.adb"
+		} >> "${REPOS_FILE}"
+	fi
+fi
+
+if [ "${INCLUDE_VANTAGE}" = "1" ]; then
+	VTAG="$(curl -fsSL "https://api.github.com/repos/anothaDev/luci-theme-vantage/releases/latest" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+	if [ -n "${VTAG}" ]; then
+		VBASE="https://github.com/anothaDev/luci-theme-vantage/releases/download/${VTAG}"
+		curl -fsSL "${VBASE}/SHA256SUMS" -o "${WORK_DIR}/vantage.sha256sums"
+		for vf in "luci-theme-vantage-${VTAG#v}-r1.apk" "luci-app-vantage-${VTAG#v}-r1.apk" "luci-i18n-vantage-zh-cn-${VTAG#v}-r1.apk"; do
+			curl -fsSL "${VBASE}/${vf}" -o "${IB_DIR}/packages/${vf}"
+			vwant="$(awk -v f="${vf}" '$2 == f || $2 == "*" f {print $1; exit}' "${WORK_DIR}/vantage.sha256sums")"
+			vhave="$( (sha256sum "${IB_DIR}/packages/${vf}" 2>/dev/null || shasum -a 256 "${IB_DIR}/packages/${vf}") | awk '{print $1}' )"
+			[ -n "${vwant}" ] && [ "${vhave}" = "${vwant}" ] || { echo "错误: Vantage 校验失败 (${vf})" >&2; exit 1; }
+		done
+	fi
+fi
+
+echo "==> [3/5] 组装 Twrt 共享层 + 设备专属根文件系统覆盖层 (FILES)..."
+OVERLAY_DIR="${WORK_DIR}/files"
+rm -rf "${OVERLAY_DIR}"
+mkdir -p "${OVERLAY_DIR}/usr/sbin" "${OVERLAY_DIR}/usr/lib/twrt" "${OVERLAY_DIR}/etc/init.d" "${OVERLAY_DIR}/etc/rc.d" "${OVERLAY_DIR}/etc/apk/keys"
+
+cp -Rf "${COMMON_FILES}/." "${OVERLAY_DIR}/"
+cp -f "${SHARED_PW}/twrt-passwall-fix" "${OVERLAY_DIR}/usr/sbin/twrt-passwall-fix"
+cp -f "${SHARED_PW}/twrt-passwall-fix.init" "${OVERLAY_DIR}/etc/init.d/twrt-passwall-fix"
+cp -f "${SHARED_PW}/passwall-defaults.sh" "${OVERLAY_DIR}/usr/lib/twrt/passwall-defaults.sh"
+ln -sf ../init.d/twrt-passwall-fix "${OVERLAY_DIR}/etc/rc.d/S90twrt-passwall-fix"
+[ -f "${IB_DIR}/keys/openwrt-passwall-build.pem" ] && cp -f "${IB_DIR}/keys/openwrt-passwall-build.pem" "${OVERLAY_DIR}/etc/apk/keys/"
+
+if [ -d "${DEVICE_DIR}/files" ]; then
+	cp -Rf "${DEVICE_DIR}/files/." "${OVERLAY_DIR}/"
+	rm -f "${OVERLAY_DIR}/.gitkeep"
+fi
+
+chmod +x \
+	"${OVERLAY_DIR}"/etc/uci-defaults/* \
+	"${OVERLAY_DIR}"/etc/init.d/* \
+	"${OVERLAY_DIR}"/usr/sbin/* \
+	"${OVERLAY_DIR}"/usr/lib/twrt/* 2>/dev/null || true
+
+echo "==> [4/5] 汇总软件包列表..."
+PKG_LIST="luci-nginx nginx-ssl nginx-ssl-util nginx-mod-luci uwsgi-luci-support -uhttpd -dnsmasq dnsmasq-full nftables-json kmod-nft-tproxy kmod-nft-socket kmod-nft-offload kmod-tcp-bbr kmod-sched-core kmod-sched tc-tiny luci-app-firewall luci-app-package-manager luci-app-ttyd luci-app-upnp luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn luci-i18n-ttyd-zh-cn luci-i18n-upnp-zh-cn curl wget-ssl ca-bundle bash htop nano openssh-sftp-server zram-swap ethtool"
+
+if [ "${INCLUDE_PASSWALL}" = "1" ]; then
+	PKG_LIST="${PKG_LIST} luci-app-passwall luci-i18n-passwall-zh-cn xray-core sing-box hysteria chinadns-ng geoview"
+fi
+if [ "${INCLUDE_VANTAGE}" = "1" ]; then
+	PKG_LIST="${PKG_LIST} luci-theme-vantage luci-app-vantage luci-i18n-vantage-zh-cn"
+fi
+if [ -f "${DEVICE_DIR}/packages.txt" ]; then
+	EXTRA_PKGS="$(grep -vE '^[[:space:]]*(#|$)' "${DEVICE_DIR}/packages.txt" | tr '\n' ' ')"
+	PKG_LIST="${PKG_LIST} ${EXTRA_PKGS}"
+fi
+
+echo "==> [5/5] 开始极速装配固件 (PROFILE=${OWRT_PROFILE})..."
+MAKE_ARGS=(
+	image
+	"PROFILE=${OWRT_PROFILE}"
+	"PACKAGES=${PKG_LIST}"
+	"FILES=${OVERLAY_DIR}"
+	"BIN_DIR=${OUT_DIR}"
+)
+[ -n "${ROOTFS_PARTSIZE}" ] && MAKE_ARGS+=("ROOTFS_PARTSIZE=${ROOTFS_PARTSIZE}")
+
+make -C "${IB_DIR}" "${MAKE_ARGS[@]}"
+echo "==> Twrt ImageBuilder [${DEVICE_ID}] 构建完成！输出目录: ${OUT_DIR}"
+ls -lh "${OUT_DIR}"

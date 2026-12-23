@@ -39,10 +39,13 @@ Twrt/
 ├── devices/                         # ★ 所有设备统一目录（对称结构，按目录隔离硬件差异）
 │   ├── r86s/                        #   设备 1：R86S (x86_64 驱动、-O2 优化、5 网口补丁、twrt-nic-tune)
 │   ├── openf50/                     #   设备 2：ZTE F50 / U30 Air / V50（完整内核、rootfs、安装器与测试集）
-│   └── _template/                   #   ★ 新设备接入模板（复制即用，3 步完成新设备扩展）
+│   ├── _template/                   #   ★ 源码全编译设备模板（需内核/FullCone 定制时复制即用）
+│   └── _template-imagebuilder/      #   ★ ImageBuilder 极速装配模板（官方支持路由器 3 分钟出包）
 │
 ├── scripts/                         # 模块化工具引擎
 │   ├── build-openwrt-source.sh      #   标准 OpenWrt 源码编译通用引擎（支持 devices/<id>/ 任意设备）
+│   ├── build-openwrt-imagebuilder.sh#   官方 OpenWrt 25.12 APK ImageBuilder 3 分钟极速构建引擎
+│   ├── sync-upstream.sh             #   官方 OpenWrt / PassWall / Vantage / mu300-linux 上游追踪与缺陷检测
 │   └── check-repo.sh                #   全仓库结构、脚本语法与单元测试一键校验
 │
 └── .github/workflows/               # 精简清晰的全绿工作流
@@ -74,23 +77,28 @@ Twrt/
 ## 四、 常用命令速查
 
 ```bash
-# 1. 查看所有已注册的支持设备
+# 1. 查看所有已注册的支持设备与在线全设备健康状态
 ./twrt.sh list
+./twrt.sh status                                 # 一键巡检在线 R86S + OpenF50/U30 Air 状态
 
-# 2. 本地一键校验（devices.json + 全脚本语法 + OpenF50 核心单测）
+# 2. 追踪上游最新动态（官方 OpenWrt、PassWall 缺陷状态、Vantage、mu300-linux 与本仓 Release）
+./twrt.sh sync-upstream
+
+# 3. 本地一键校验（devices.json + 全脚本语法 + OpenF50 核心单测）
 ./twrt.sh check
 
-# 3. 一键在线修复任意设备上的 PassWall（保留节点与订阅，同步国内直连基线）
-./twrt.sh fix-passwall 192.168.11.1   # R86S (SSH)
-./twrt.sh fix-passwall adb            # ZTE F50 / U30 Air / V50 (USB ADB)
+# 4. 一键在线修复任意设备上的 PassWall（保留节点与订阅，同步国内直连基线）
+./twrt.sh fix-passwall 192.168.11.1              # R86S (SSH)
+./twrt.sh fix-passwall adb                       # ZTE F50 / U30 Air / V50 (USB ADB)
 
-# 4. 统一 OTA 升级与在线同步（内置 SHA-256 强校验与 --dry-run 预演）
+# 5. 全设备统一 OTA 升级与在线同步（内置 SHA-256 强校验、--dry-run 预演与 --backup 本地备份）
 ./twrt.sh apply-live 192.168.11.1                # R86S 在线同步加固、网卡调优与共享 PassWall 层
-./twrt.sh ota r86s 192.168.11.1 --dry-run        # 预演 R86S 下载与 SHA-256 校验（去掉 --dry-run 即刷机）
-./twrt.sh ota openf50 --check                    # 检查在线 F50/U30 Air 新版本（去掉 --check 即执行 openf50-update apply）
+./twrt.sh ota all --check                        # 一次性检查所有在线设备是否有云端新版本
+./twrt.sh ota r86s 192.168.11.1 --backup         # 导出配置到本地 backups/ 并刷入最新 R86S 固件
+./twrt.sh ota openf50                            # 触发在线 F50/U30 Air 执行 openf50-update apply
 
-# 5. 本地编译指定设备（Linux 环境）
-./twrt.sh build r86s all              # 或分步: clone / prepare / menuconfig / compile
+# 6. 本地编译指定设备（Linux 环境）
+./twrt.sh build r86s all                         # 源码编译或 ImageBuilder 极速装配（按 devices.json 引擎自动路由）
 ```
 
 > 设备端直接升级命令：
@@ -99,12 +107,14 @@ Twrt/
 
 ---
 
-## 五、 如何新增一台支持设备（3 步零侵入扩展）
+## 五、 如何新增一台支持设备（双引擎 3 步零侵入扩展）
 
-新增标准 OpenWrt 源码编译设备（如 NanoPi、MT7986、N100 软路由等）**无需修改任何 CI 工作流或构建脚本**：
+根据硬件需求任选一种引擎，**均无需修改任何 CI 工作流或核心脚本**：
+- **极速模式（推荐，约 3 分钟出包）**：官方 OpenWrt 25.12 已原生支持的路由器（NanoPi R6S/R4S、MT7986、N100 等）→ 复制 `devices/_template-imagebuilder/`，在 `devices.json` 注册 `"engine": "openwrt-imagebuilder"`。
+- **全源码编译模式（约 2 小时，支持内核/FullCone 定制）**：→ 复制 `devices/_template/`，在 `devices.json` 注册 `"engine": "openwrt-source"`。
 
-1. **复制模板**：`cp -r devices/_template devices/<device_id>`
-2. **填写配置**：按需编辑 `devices/<device_id>/settings.ini`、`.config`、`diy.sh`、`patches/` 与 `files/`（详见 [`devices/_template/README.md`](devices/_template/README.md)）
-3. **注册设备**：在根目录 `devices.json` 的 `devices` 数组中追加一条配置（`"engine": "openwrt-source"`, `"release_prefix": "<device_id>-v"`, `"enabled": true`）
+1. **复制对应模板**：`cp -r devices/_template-imagebuilder devices/<device_id>`（或 `devices/_template`）
+2. **填写配置**：按需编辑 `devices/<device_id>/settings.ini` 及 `packages.txt` / `.config` / `files/`
+3. **注册设备**：在根目录 `devices.json` 的 `devices` 数组中追加一条记录（`"release_prefix": "<device_id>-v"`, `"enabled": true`）
 
-运行 `./twrt.sh check` 通过并推送至 `main` 后，`release-all.yml` 将在每次更新时自动将该设备与其他设备同步编译并发布独立 Release。
+运行 `./twrt.sh check` 通过并推送至 `main` 后，`release-all.yml` 将在每次更新时自动将该设备与其他设备同步并行编译并发布独立 Release。

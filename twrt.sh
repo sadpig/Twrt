@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 #====================================================================
-# Twrt 多设备统一管理与构建入口 (twrt.sh)
+# Twrt 多设备统一管理、巡检与构建入口 (twrt.sh)
 # 支持设备清单由根目录 devices.json 统一定义（当前: r86s、openf50，易扩展新设备）
 #
 # 用法:
-#   ./twrt.sh list                       # 列出所有支持设备及构建引擎/OTA 规则
-#   ./twrt.sh check                      # 运行全仓库语法校验、配置校验与单元测试
-#   ./twrt.sh build <device> [step]      # 编译指定设备 (step: clone|prepare|menuconfig|compile|all)
-#   ./twrt.sh apply-live [IP]            # 将 Twrt 加固、R86S 网卡调优与共享 PassWall 同步到在线 R86S (默认 192.168.11.1)
-#   ./twrt.sh fix-passwall [IP|adb]      # 推送共享 PassWall 自愈修复与国内直连基线到任意在线设备 (R86S IP 或 OpenF50 adb)
-#   ./twrt.sh upgrade-router [IP] [IMG]  # 将本地 UEFI 镜像上传并保留配置刷入 R86S
-#   ./twrt.sh ota [r86s [IP]|openf50] [--check|--dry-run] # 统一 OTA 升级（支持 SHA-256 强校验与干跑预演）
+#   ./twrt.sh list                                         # 列出所有支持设备、包管理器与构建引擎
+#   ./twrt.sh status [r86s_ip]                             # 一键巡检全部在线设备状态（R86S + OpenF50/U30 Air）
+#   ./twrt.sh sync-upstream [--json]                       # 追踪官方 OpenWrt / PassWall / Vantage / mu300-linux 上游更新与补丁状态
+#   ./twrt.sh check                                        # 运行全仓库结构、语法与单元测试校验
+#   ./twrt.sh build <device> [step]                        # 编译指定设备 (openwrt-source / openwrt-imagebuilder)
+#   ./twrt.sh apply-live [IP]                              # 将 Twrt 加固、R86S 网卡调优与共享 PassWall 同步到在线 R86S
+#   ./twrt.sh fix-passwall [IP|adb]                        # 推送共享 PassWall 自愈修复与国内直连基线到任意在线设备
+#   ./twrt.sh upgrade-router [IP] [IMG]                    # 将本地 UEFI 镜像上传并保留配置刷入 R86S
+#   ./twrt.sh ota [all|r86s [IP]|openf50] [--check|--dry-run|--backup] # 全设备统一 OTA 升级（含 SHA-256 校验与本地配置备份）
 #====================================================================
 set -euo pipefail
 
@@ -24,12 +26,63 @@ import json, sys
 data = json.load(open(sys.argv[1], encoding="utf-8"))
 up = data.get("upstream", {})
 print(f"Twrt 仓库: {data['repo']}  (上游官方 OpenWrt: {up.get('repo', 'https://github.com/openwrt/openwrt')} @ {up.get('branch', 'openwrt-25.12')})\n")
-print(f"{'ID':<12} {'架构':<10} {'包管理':<8} {'构建引擎':<16} {'默认IP':<15} {'Release前缀':<12} {'状态':<6} 设备名称")
-print("-" * 100)
+print(f"{'ID':<12} {'架构':<10} {'包管理':<8} {'构建引擎':<20} {'默认IP':<15} {'Release前缀':<12} {'状态':<6} 设备名称")
+print("-" * 104)
 for d in data["devices"]:
     st = "启用" if d.get("enabled", True) else "停用"
-    print(f"{d['id']:<12} {d['arch']:<10} {d.get('pkg_manager','apk'):<8} {d['engine']:<16} {d.get('default_ip','-'):<15} {d['release_prefix']:<12} {st:<6} {d['name']}")
+    print(f"{d['id']:<12} {d['arch']:<10} {d.get('pkg_manager','apk'):<8} {d['engine']:<20} {d.get('default_ip','-'):<15} {d['release_prefix']:<12} {st:<6} {d['name']}")
 PY
+}
+
+cmd_status() {
+	local r86s_ip="${1:-192.168.11.1}"
+	local router_pass="${ROUTER_PASS:-root}"
+
+	echo "===================================================================="
+	echo " Twrt 全设备在线健康巡检"
+	echo "===================================================================="
+
+	echo "[1] R86S (${r86s_ip})"
+	if ping -c 1 -W 1000 "${r86s_ip}" >/dev/null 2>&1; then
+		local r86s_out
+		r86s_out="$(expect -c "
+			set timeout 20
+			spawn ssh -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \"root@${r86s_ip}\" {
+				rev=\$(grep '^DISTRIB_REVISION=' /etc/openwrt_release 2>/dev/null | cut -d\"'\" -f2 || echo unknown)
+				kern=\$(uname -r)
+				pkg=\$(command -v apk >/dev/null 2>&1 && echo apk || echo opkg)
+				cca=\$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || echo -)
+				qd=\$(sysctl -n net.core.default_qdisc 2>/dev/null || echo -)
+				epp=\$(cat /sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference 2>/dev/null || echo -)
+				pw_fix=\$([ -x /etc/rc.d/S90twrt-passwall-fix ] && echo S90_ON || echo OFF)
+				pw_cnt=\$(ps w | grep -E '/tmp/etc/passwall/bin/' | grep -v grep | wc -l)
+				echo \"STATUS_LINE|rev=\${rev}|kern=\${kern}|pkg=\${pkg}|net=\${cca}+\${qd}|epp=\${epp}|pw_fix=\${pw_fix}|pw_procs=\${pw_cnt}\"
+			}
+			expect \"*assword:*\" { send \"${router_pass}\r\" }
+			expect eof
+		" 2>/dev/null | tr -d '\r' | grep '^STATUS_LINE|' | tail -n 1 || true)"
+		if [ -n "${r86s_out}" ]; then
+			printf '%s\n' "${r86s_out}" | sed 's/^STATUS_LINE|/    在线 | /; s/|/  |  /g'
+		else
+			echo "    在线（SSH 采集超时）"
+		fi
+	else
+		echo "    离线（${r86s_ip} 不可达）"
+	fi
+
+	echo "[2] OpenF50 / U30 Air / V50 (USB ADB)"
+	if command -v adb >/dev/null 2>&1 && adb devices 2>/dev/null | awk 'NR>1 && $2=="device"{found=1} END{exit !found}'; then
+		adb shell '
+			ver=$(cat /etc/openf50/image-version 2>/dev/null || echo unknown)
+			kern=$(uname -r)
+			pkg=$(command -v apk >/dev/null 2>&1 && echo apk || echo opkg)
+			pw_fix=$([ -x /etc/rc.d/S90twrt-passwall-fix ] && echo S90_ON || echo OFF)
+			pw_cnt=$(ps w | grep -E "/tmp/etc/passwall/bin/" | grep -v grep | wc -l)
+			echo "    在线 | ver=${ver}  |  kern=${kern}  |  pkg=${pkg}  |  pw_fix=${pw_fix}  |  pw_procs=${pw_cnt}"
+		' 2>/dev/null || echo "    ADB 已连接（命令采集失败）"
+	else
+		echo "    未连接（未检测到 ADB 设备）"
+	fi
 }
 
 cmd_build() {
@@ -53,6 +106,9 @@ PY
 	case "${engine}" in
 		openwrt-source)
 			exec "${ROOT_DIR}/scripts/build-openwrt-source.sh" "${dev}" "${step}"
+			;;
+		openwrt-imagebuilder)
+			exec "${ROOT_DIR}/scripts/build-openwrt-imagebuilder.sh" "${dev}"
 			;;
 		openf50-rootfs)
 			echo "==> OpenF50 本地/Docker 构建请使用 devices/openf50/tools/make-release.sh <TAG> 或在 GitHub Actions 运行 release-all.yml。"
@@ -264,6 +320,31 @@ cmd_fix_passwall() {
 	echo "==> 设备 ${target} 的 PassWall 自愈修复与国内直连/海外全端口代理基线已就绪！"
 }
 
+backup_router_config() {
+	local router_ip="$1"
+	local router_pass="${ROUTER_PASS:-root}"
+	local bkp_dir="${ROOT_DIR}/backups"
+	local ts bkp_local
+	mkdir -p "${bkp_dir}"
+	ts="$(date +'%Y%m%d-%H%M%S')"
+	bkp_local="${bkp_dir}/r86s-config-${ts}.tar.gz"
+	echo "==> 正在从 root@${router_ip} 导出并拉取升级前配置备份至 ${bkp_local} ..."
+	expect -c "
+		log_user 0
+		set timeout 60
+		spawn ssh -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \"root@${router_ip}\" \"sysupgrade -b /tmp/twrt-pre-ota-backup.tar.gz\"
+		expect \"*assword:*\" { send \"${router_pass}\r\" }
+		expect eof
+		spawn scp -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \"root@${router_ip}:/tmp/twrt-pre-ota-backup.tar.gz\" \"${bkp_local}\"
+		expect \"*assword:*\" { send \"${router_pass}\r\" }
+		expect eof
+		spawn ssh -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \"root@${router_ip}\" \"rm -f /tmp/twrt-pre-ota-backup.tar.gz\"
+		expect \"*assword:*\" { send \"${router_pass}\r\" }
+		expect eof
+	"
+	[ -s "${bkp_local}" ] && echo "==> 配置备份完成: ${bkp_local} ($(du -h "${bkp_local}" | awk '{print $1}'))"
+}
+
 cmd_upgrade_router() {
 	local router_ip="${1:-192.168.11.1}"
 	local img_file="${2:-}"
@@ -306,37 +387,63 @@ cmd_ota() {
 	local first="${1:-r86s}"
 	local target_dev="r86s"
 	local router_ip="192.168.11.1"
-	local extra_flag=""
+	local mode="upgrade"
+	local do_backup=0
+	shift 2>/dev/null || true
 
 	case "${first}" in
-		r86s)
-			target_dev="r86s"
-			router_ip="${2:-192.168.11.1}"
-			extra_flag="${3:-}"
+		all|r86s|openf50)
+			target_dev="${first}"
 			;;
-		openf50)
-			target_dev="openf50"
-			extra_flag="${2:-}"
-			;;
-		--check|--dry-run)
+		--check)
 			target_dev="r86s"
-			extra_flag="${first}"
+			mode="check"
+			;;
+		--dry-run)
+			target_dev="r86s"
+			mode="dry-run"
+			;;
+		--backup)
+			target_dev="r86s"
+			do_backup=1
 			;;
 		*)
-			# 向后兼容 ./twrt.sh ota 192.168.11.1 [--dry-run]
 			target_dev="r86s"
 			router_ip="${first}"
-			extra_flag="${2:-}"
 			;;
 	esac
 
+	for arg in "$@"; do
+		case "${arg}" in
+			--check)   mode="check" ;;
+			--dry-run) mode="dry-run" ;;
+			--backup)  do_backup=1 ;;
+			*)         router_ip="${arg}" ;;
+		esac
+	done
+
+	if [ "${target_dev}" = "all" ]; then
+		echo "==> 正在对所有已启用设备执行统一 OTA (${mode})..."
+		local flag=""
+		[ "${mode}" = "check" ] && flag="--check"
+		[ "${mode}" = "dry-run" ] && flag="--dry-run"
+		cmd_ota openf50 ${flag:+"${flag}"} || true
+		echo ""
+		cmd_ota r86s "${router_ip}" ${flag:+"${flag}"} $([ "${do_backup}" = "1" ] && echo "--backup")
+		return 0
+	fi
+
 	if [ "${target_dev}" = "openf50" ]; then
-		echo "==> 正在通过 ADB 检查/升级在线 OpenF50 (ZTE F50 / U30 Air / V50)..."
-		case "${extra_flag}" in
-			--check)
+		echo "==> [OpenF50] 检查/升级在线 ZTE F50 / U30 Air / V50 (ADB)..."
+		if ! (command -v adb >/dev/null 2>&1 && adb devices 2>/dev/null | awk 'NR>1 && $2=="device"{found=1} END{exit !found}'); then
+			echo "    跳过: 未检测到已连接的 ADB 设备。"
+			return 0
+		fi
+		case "${mode}" in
+			check)
 				adb shell "openf50-update check"
 				;;
-			--dry-run)
+			dry-run)
 				adb shell "openf50-update check && echo '[dry-run] 未执行刷机'"
 				;;
 			*)
@@ -346,15 +453,25 @@ cmd_ota() {
 		return 0
 	fi
 
-	echo "==> 从 sadpig/Twrt 获取最新 R86S x86_64 Release 固件..."
+	echo "==> [R86S] 从 sadpig/Twrt 获取最新 R86S x86_64 Release 固件..."
 	local r86s_tag
 	r86s_tag="$(gh api "repos/sadpig/Twrt/releases?per_page=30" --jq '[.[] | select(.draft == false and .prerelease == false) | select(.assets[]?.name | endswith("combined-efi.img.gz"))] | .[0].tag_name // empty')"
 	if [ -z "${r86s_tag}" ]; then
 		echo "错误: 未在 sadpig/Twrt 中找到 R86S (*-combined-efi.img.gz) 正式发布版本。" >&2
 		exit 1
 	fi
-	echo "==> 匹配到最新 R86S 发行版: ${r86s_tag}"
-	if [ "${extra_flag}" = "--check" ]; then
+	echo "    云端最新 R86S 版本: ${r86s_tag}"
+	if [ "${mode}" = "check" ]; then
+		if ping -c 1 -W 1000 "${router_ip}" >/dev/null 2>&1; then
+			local cur_rev
+			cur_rev="$(expect -c "
+				set timeout 15
+				spawn ssh -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \"root@${router_ip}\" \"grep '^DISTRIB_REVISION=' /etc/openwrt_release 2>/dev/null\"
+				expect \"*assword:*\" { send \"${ROUTER_PASS:-root}\r\" }
+				expect eof
+			" 2>/dev/null | tr -d '\r' | sed -n "s/^DISTRIB_REVISION='\([^']*\)'$/\1/p" | tail -n 1 || true)"
+			[ -n "${cur_rev}" ] && echo "    当前在线 R86S 版本: ${cur_rev}"
+		fi
 		return 0
 	fi
 
@@ -380,25 +497,28 @@ cmd_ota() {
 		echo "==> 本地 SHA-256 校验通过: ${have_sha}"
 	fi
 
-	if [ "${extra_flag}" = "--dry-run" ]; then
+	if [ "${mode}" = "dry-run" ]; then
 		echo "==> [dry-run] 已完成 R86S (${r86s_tag}) 下载与 SHA-256 校验，未上传刷机。"
 		return 0
 	fi
 
+	[ "${do_backup}" = "1" ] && backup_router_config "${router_ip}"
 	cmd_upgrade_router "${router_ip}" "${img_file}"
 }
 
 case "${1:-help}" in
 	list)           cmd_list ;;
+	status)         cmd_status "${2:-192.168.11.1}" ;;
+	sync-upstream)  exec "${ROOT_DIR}/scripts/sync-upstream.sh" "${2:-}" ;;
 	check)          exec "${ROOT_DIR}/scripts/check-repo.sh" ;;
 	build)          cmd_build "${2:-r86s}" "${3:-all}" ;;
 	apply-live)     cmd_apply_live "${2:-192.168.11.1}" ;;
 	fix-passwall)   cmd_fix_passwall "${2:-192.168.11.1}" ;;
 	upgrade-router) cmd_upgrade_router "${2:-192.168.11.1}" "${3:-}" ;;
-	ota)            cmd_ota "${2:-r86s}" "${3:-}" "${4:-}" ;;
+	ota)            shift; cmd_ota "$@" ;;
 	*)
 		echo "Twrt 多设备统一管理脚本"
-		echo "用法: $0 {list|check|build <device> [step]|apply-live [IP]|fix-passwall [IP|adb]|upgrade-router [IP] [IMG]|ota [r86s [IP]|openf50] [--check|--dry-run]}"
+		echo "用法: $0 {list|status [IP]|sync-upstream [--json]|check|build <device> [step]|apply-live [IP]|fix-passwall [IP|adb]|upgrade-router [IP] [IMG]|ota [all|r86s [IP]|openf50] [--check|--dry-run|--backup]}"
 		exit 1
 		;;
 esac

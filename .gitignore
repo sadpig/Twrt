@@ -1,4 +1,6 @@
 /openwrt/
+/backups/
+/work-ib-*/
 .ruff_cache/
 *.bak
 .DS_Store
