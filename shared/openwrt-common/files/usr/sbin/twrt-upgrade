@@ -27,7 +27,7 @@ API_URL="https://api.github.com/repos/${REPO}/releases?per_page=30"
 TMP_ATOM="/tmp/twrt-releases.atom"
 TMP_JSON="/tmp/twrt-releases.json"
 TMP_SUMS="/tmp/twrt-sha256sums"
-TMP_IMG="/tmp/twrt-latest-${TWRT_DEVICE_ID}.img.gz"
+TMP_IMG="/tmp/twrt-latest-${TWRT_DEVICE_ID}.bin"
 
 MODE="upgrade"
 DO_BACKUP=0
@@ -153,6 +153,7 @@ if [ -z "$DL_URL" ]; then
 fi
 
 echo "==> 正在下载固件: ${DL_URL} ..."
+[ -n "$IMG_NAME" ] && TMP_IMG="/tmp/${IMG_NAME}"
 rm -f "$TMP_IMG"
 download_large "$DL_URL" "$TMP_IMG"
 

@@ -166,13 +166,13 @@ PY
 	apply_patches_from "${COMMON_DIR}/patches"
 	apply_patches_from "${DEVICE_DIR}/patches"
 
-	# 5. 生成合并后的 .config（设备架构配置置顶，锁定目标 Kconfig）
+	# 5. 生成合并后的 .config（公共配置在前，设备专属配置在后覆盖生效，允许 ARM 路由裁剪重型包）
 	rm -f .config .config.old
+	cat "${COMMON_DIR}/${CONFIG_FILE}" > .config
 	if [ -f "${DEVICE_DIR}/${CONFIG_FILE}" ]; then
-		cat "${DEVICE_DIR}/${CONFIG_FILE}" > .config
 		echo >> .config
+		cat "${DEVICE_DIR}/${CONFIG_FILE}" >> .config
 	fi
-	cat "${COMMON_DIR}/${CONFIG_FILE}" >> .config
 
 	make defconfig
 	if [ -n "${TARGET_KCONFIG:-}" ] && ! grep -qxF "${TARGET_KCONFIG}" .config; then

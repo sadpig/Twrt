@@ -1,0 +1,60 @@
+#!/bin/sh
+#====================================================================
+# Twrt Cudy BE3600 / TR3600 v1 首次启动硬件专属基线 (99-z-cudy-tr3600)
+# 说明: 文件名以 99-z 开头，确保在公共 99-twrt-security 之后执行，完成 MT7987/MT7990 专属覆盖
+#====================================================================
+
+# 1. 主机名标识为 Twrt-BE3600（与 R86S 区分），LAN IP 保持 10.10.8.1/24（不与 R86S 192.168.11.1 冲突）
+uci -q set system.@system[0].hostname='Twrt-BE3600'
+
+# 2. 开启 MediaTek Filogic PPE 硬件流卸载（MT7987 原生支持，无线+2.5G 转发零 CPU 压力）
+if [ -f /etc/config/firewall ]; then
+	uci -q set firewall.@defaults[0].flow_offloading='1'
+	uci -q set firewall.@defaults[0].flow_offloading_hw='1'
+fi
+
+# 3. 修正 wan6.device 与 wan.device (eth0) 对齐，避免默认 'wan' 导致 IPv6 无法拨起
+wan_dev="$(uci -q get network.wan.device 2>/dev/null || true)"
+wan6_dev="$(uci -q get network.wan6.device 2>/dev/null || true)"
+if [ -n "$wan_dev" ] && [ "$wan6_dev" = "wan" ]; then
+	uci -q set network.wan6.device="$wan_dev"
+fi
+
+# 4. Filogic 无线转发队列保持 fq_codel（保留 BBR 给代理出站 TCP，同时避免 fq 影响硬件卸载转发）
+mkdir -p /etc/sysctl.d
+cat > /etc/sysctl.d/99-cudy-tr3600.conf << 'EOF'
+# Cudy BE3600 / TR3600 v1 (MT7987 Filogic) 专属队列微调
+net.core.default_qdisc=fq_codel
+EOF
+sysctl -w net.core.default_qdisc=fq_codel >/dev/null 2>&1 || true
+
+# 5. Wi-Fi 7 (MT7990) 首次启动无干扰默认信道（仅当未自定义或仍为 auto 时设置，保留用户已有无线配置）
+if [ -f /etc/config/wireless ]; then
+	for dev in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-device$/\1/p"); do
+		band="$(uci -q get "wireless.${dev}.band" 2>/dev/null || true)"
+		ch="$(uci -q get "wireless.${dev}.channel" 2>/dev/null || true)"
+		[ -z "$(uci -q get "wireless.${dev}.country" 2>/dev/null)" ] && uci -q set "wireless.${dev}.country=CN"
+		if [ -z "$ch" ] || [ "$ch" = "auto" ]; then
+			case "$band" in
+				2g)
+					uci -q set "wireless.${dev}.channel=11"
+					uci -q set "wireless.${dev}.htmode=EHT20"
+					;;
+				5g)
+					# 149 段避开 DFS 60 秒雷达静默，若无上级 Wi-Fi 干扰可用 be3600-optimize 切 36/EHT160
+					uci -q set "wireless.${dev}.channel=149"
+					uci -q set "wireless.${dev}.htmode=EHT80"
+					;;
+			esac
+		fi
+	done
+fi
+
+# 6. 确保热插拔与优化工具权限与 sysupgrade 保留清单
+chmod 755 /etc/hotplug.d/net/99-be3600-flowtable /usr/sbin/be3600-optimize 2>/dev/null || true
+for p in /etc/hotplug.d/net/99-be3600-flowtable /etc/sysctl.d/99-cudy-tr3600.conf /usr/sbin/be3600-optimize; do
+	grep -qxF "$p" /etc/sysupgrade.conf 2>/dev/null || echo "$p" >> /etc/sysupgrade.conf
+done
+
+uci -q commit
+exit 0

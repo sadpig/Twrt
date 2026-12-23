@@ -23,6 +23,21 @@
       "enabled": true
     },
     {
+      "id": "cudy-tr3600",
+      "name": "Cudy BE3600 / TR3600 v1 (MT7987 + MT7990 Wi-Fi 7)",
+      "arch": "aarch64_cortex-a53",
+      "pkg_manager": "apk",
+      "engine": "openwrt-source",
+      "path": "devices/cudy-tr3600",
+      "default_ip": "10.10.8.1",
+      "target_kconfig": "CONFIG_TARGET_mediatek_filogic_DEVICE_cudy_tr3600-v1=y",
+      "release_prefix": "cudy-tr3600-v",
+      "asset_pattern": "*-cudy_tr3600-v1-squashfs-sysupgrade.bin",
+      "cache_key": "cudy-tr3600-filogic-apk-v1",
+      "make_latest": false,
+      "enabled": true
+    },
+    {
       "id": "openf50",
       "name": "ZTE F50 / MU300 / U30 Air / V50 (aarch64 随身 Wi-Fi)",
       "arch": "aarch64",

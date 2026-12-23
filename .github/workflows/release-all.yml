@@ -163,9 +163,9 @@ jobs:
           kcfg="${{ matrix.device.target_kconfig }}"
           if [ -n "$kcfg" ] && ! grep -qxF "$kcfg" .config; then
             echo "==> 重新对齐 .config 目标架构为 ${{ matrix.device.id }} ($kcfg)..."
-            cat "../${{ matrix.device.path }}/.config" > .config
+            cat "../shared/openwrt-common/.config" > .config
             echo >> .config
-            cat "../shared/openwrt-common/.config" >> .config
+            cat "../${{ matrix.device.path }}/.config" >> .config
             make defconfig
           fi
           grep -E "^CONFIG_TARGET_(x86|rockchip|mediatek|armsr|bcm27xx)" .config | head -n 10 || true
@@ -177,6 +177,8 @@ jobs:
         run: |
           mkdir -p release_files
           cp -f openwrt/bin/targets/*/*/*.img.gz release_files/ 2>/dev/null || true
+          cp -f openwrt/bin/targets/*/*/*.bin release_files/ 2>/dev/null || true
+          cp -f openwrt/bin/targets/*/*/*.itb release_files/ 2>/dev/null || true
           cp -f openwrt/bin/targets/*/*/*rootfs.tar.gz release_files/ 2>/dev/null || true
           cp -f openwrt/bin/targets/*/*/sha256sums release_files/ 2>/dev/null || true
           cp -f openwrt/bin/targets/*/*/profiles.json release_files/ 2>/dev/null || true

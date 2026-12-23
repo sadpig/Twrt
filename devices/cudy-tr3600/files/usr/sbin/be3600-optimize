@@ -1,0 +1,300 @@
+#!/bin/sh
+#====================================================================
+# Cudy BE3600 / TR3600 v1 (Twrt · OpenWrt 25.12 APK · Wi-Fi 7) 体检与提速工具 v4.1
+# 硬件: MediaTek MT7987B 双核 A53 + MT7990 Wi-Fi 7 + 双 2.5G + 512MB RAM
+# 特点:
+#   - 默认 DRY-RUN（只体检、扫描与预演，不修改配置），加 -y 才写入生效
+#   - 自动校验 MediaTek 软/硬件流卸载、AP 接口 flowtable 成员与热插拔钩子
+#   - 自动扫描周边强干扰 Wi-Fi、调优 2.4G/5G EHT 信道并按需重载无线与 fw4
+#   - 代理节点 TCP 握手延迟只读排行（保留 PassWall 接管的 DNS 与分流规则）
+# 用法:
+#   be3600-optimize                                        # 体检 + 预演
+#   be3600-optimize -y                                     # 执行优化
+#   ENABLE_WIFI_TUNE=0 be3600-optimize -y                  # 不动无线，仅修复转发表
+#   WIFI_5_CH=36 WIFI_5_WIDTH=160 be3600-optimize -y       # 独占频段启用 5G 160MHz
+#====================================================================
+set -u
+
+APPLY=0
+BACKUP_DIR=/root/be3600-opt
+LOG=/tmp/be3600-opt.log
+HOOK=/etc/hotplug.d/net/99-be3600-flowtable
+
+ENABLE_WIFI_TUNE=${ENABLE_WIFI_TUNE:-1}
+WIFI_MODE=${WIFI_MODE:-EHT}
+WIFI_24_CH=${WIFI_24_CH:-11}
+WIFI_24_WIDTH=${WIFI_24_WIDTH:-20}
+WIFI_5_CH=${WIFI_5_CH:-149}
+WIFI_5_WIDTH=${WIFI_5_WIDTH:-80}
+ENABLE_SCAN=${ENABLE_SCAN:-1}
+ENABLE_FT_HOOK=${ENABLE_FT_HOOK:-1}
+ENABLE_NODE_RANK=${ENABLE_NODE_RANK:-1}
+ENABLE_FULLCONE=${ENABLE_FULLCONE:-1}
+SQM_ENABLE=${SQM_ENABLE:-0}
+MIN_FREE_KB=${MIN_FREE_KB:-10240}
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+		-y|--yes)     APPLY=1 ;;
+		-n|--dry-run) APPLY=0 ;;
+		-h|--help)    sed -n '2,16p' "$0"; exit 0 ;;
+		*) echo "未知参数: $1" >&2; exit 2 ;;
+	esac
+	shift
+done
+
+umask 022
+UCI_CHANGED=0
+DIFF=0
+NEED_FW_RELOAD=0
+WIFI_CHANGED=0
+DFS5=0
+BK=""
+: > "$LOG" 2>/dev/null || LOG=/dev/null
+
+log()  { printf '%s\n' "$*" | tee -a "$LOG"; }
+hdr()  { log ""; log "===== $* ====="; }
+warn() { log "  !! $*"; }
+have() { command -v "$1" >/dev/null 2>&1; }
+
+run() {
+	if [ "$APPLY" -eq 1 ]; then
+		log "  run  $*"
+		"$@" >>"$LOG" 2>&1 || warn "失败(已忽略): $*"
+	else
+		log "  [dry] $*"
+	fi
+}
+
+uci_ensure() {
+	_p=$1
+	shift
+	_want="$*"
+	_cur="$(uci -q get "$_p" 2>/dev/null || true)"
+	if [ "$_cur" = "$_want" ]; then
+		log "  ok   $_p=$_want"
+		return 0
+	fi
+	DIFF=1
+	if [ "$APPLY" -eq 0 ]; then
+		log "  [dry] $_p: '${_cur:-<未设>}' -> '$_want'"
+		return 0
+	fi
+	if [ $# -gt 1 ]; then
+		uci -q delete "$_p"
+		for _v in "$@"; do
+			uci -q add_list "$_p=$_v" || warn "add_list 失败: $_p=$_v"
+		done
+	else
+		uci -q set "$_p=$1" || { warn "set 失败: $_p=$1"; return 0; }
+	fi
+	log "  set  $_p: '${_cur:-<未设>}' -> '$_want'"
+	UCI_CHANGED=1
+}
+
+commit_all() {
+	[ "$APPLY" -eq 1 ] && [ "$UCI_CHANGED" -eq 1 ] || return 0
+	for _pkg in wireless firewall network dhcp; do
+		uci -q commit "$_pkg"
+	done
+}
+
+overlay_free_kb() { df -k /overlay 2>/dev/null | awk 'NR==2{print $4}'; }
+
+ft_devices() {
+	nft list flowtables 2>/dev/null | sed -n 's/.*devices = { \(.*\) }.*/\1/p' | tr -d '",'
+}
+
+ap_ifaces() {
+	for _i in /sys/class/net/*; do
+		_n="${_i##*/}"
+		[ -d "$_i/phy80211" ] || [ -d "$_i/wireless" ] || continue
+		case "$_n" in *-ap*|wlan*) echo "$_n" ;; esac
+	done
+}
+
+is_dfs5() {
+	case "$1" in 52|56|60|64) return 0 ;; esac
+	[ "$1" = "36" ] && [ "$WIFI_5_WIDTH" = "160" ] && return 0
+	return 1
+}
+
+# ================= 0. 体检 =================
+hdr "0. 体检"
+DISTRIB_DESCRIPTION=""
+# shellcheck source=/dev/null
+[ -f /etc/openwrt_release ] && . /etc/openwrt_release 2>/dev/null || true
+log "机型    : $(cat /tmp/sysinfo/model 2>/dev/null || echo unknown)  ${DISTRIB_DESCRIPTION:-?}  $(uname -r)"
+WAN_DEV="$(uci -q get network.wan.device 2>/dev/null || true)"
+WAN_IP="$(ifstatus wan 2>/dev/null | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null || true)"
+GW="$(ifstatus wan 2>/dev/null | jsonfilter -e '@.route[0].nexthop' 2>/dev/null || true)"
+log "WAN     : $(uci -q get network.wan.proto 2>/dev/null || echo '?') on ${WAN_DEV:-?}  ip=${WAN_IP:-?}  gw=${GW:-?}"
+case "$WAN_IP" in
+	10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*|100.6[4-9].*|100.[7-9][0-9].*|100.1[01][0-9].*|100.12[0-7].*)
+		warn "WAN 为私网地址 -> 存在上级路由（双重 NAT），若需开放型 NAT 请在上级设桥接或 DMZ"
+		;;
+esac
+FREE="$(overlay_free_kb)"
+log "overlay : 剩余 $((${FREE:-0} / 1024)) MB"
+[ "${FREE:-0}" -lt "$MIN_FREE_KB" ] && warn "overlay 剩余不足 $((MIN_FREE_KB / 1024))MB，跳过任何装包操作"
+
+# ================= 1. 备份 =================
+hdr "1. 备份配置"
+STAMP="$(date +%Y%m%d-%H%M%S)"
+BK="$BACKUP_DIR/config-$STAMP.tar.gz"
+if [ "$APPLY" -eq 1 ]; then
+	mkdir -p "$BACKUP_DIR"
+	ls -1t "$BACKUP_DIR"/config-*.tar.gz 2>/dev/null | tail -n +3 | while IFS= read -r _o; do rm -f "$_o"; done
+	if tar czf "$BK" -C /etc config sysctl.d 2>/dev/null; then
+		log "  已备份 -> $BK"
+	else
+		warn "备份失败，中止"
+		exit 1
+	fi
+else
+	log "  [dry] tar czf $BK -C /etc config sysctl.d"
+fi
+
+# ================= 2. 硬件流卸载 + 快速转发表 =================
+hdr "2. MediaTek 硬件流卸载 / 快速转发表"
+uci_ensure firewall.@defaults[0].flow_offloading 1
+if [ "$SQM_ENABLE" -eq 1 ]; then
+	uci_ensure firewall.@defaults[0].flow_offloading_hw 0
+else
+	uci_ensure firewall.@defaults[0].flow_offloading_hw 1
+fi
+FT=" $(ft_devices) "
+log "  转发表设备:$FT"
+MISSING=""
+for _a in $(ap_ifaces); do
+	case "$FT" in *" $_a "*) ;; *) MISSING="$MISSING $_a" ;; esac
+done
+if [ -n "$MISSING" ]; then
+	warn "AP 接口不在转发表:$MISSING（将在重载 fw4 时自动补回）"
+	NEED_FW_RELOAD=1
+else
+	log "  ok   所有 AP 接口均已在转发表"
+fi
+[ "$ENABLE_FT_HOOK" -eq 1 ] && [ -x "$HOOK" ] && log "  ok   热插拔守卫已就绪: $HOOK"
+
+# ================= 3. BBR & 队列检查 =================
+hdr "3. BBR 与转发队列"
+log "  tcp_congestion_control=$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || echo '?')  default_qdisc=$(sysctl -n net.core.default_qdisc 2>/dev/null || echo '?')"
+
+# ================= 4. DNS & PassWall 检查 =================
+hdr "4. DNS 与 PassWall 状态"
+log "  dnsmasq cachesize=$(uci -q get dhcp.@dnsmasq[0].cachesize 2>/dev/null || echo '?')"
+if [ "$(uci -q get passwall.@global[0].enabled 2>/dev/null || echo 0)" = "1" ]; then
+	log "  PassWall 已启用: dns_mode=$(uci -q get passwall.@global[0].dns_mode 2>/dev/null || echo '?')  chnlist=$(wc -l < /usr/share/passwall/rules/chnlist 2>/dev/null || echo 0) 条"
+	nft list ruleset 2>/dev/null | grep -q 'PSW_DNS' || warn "未检测到 PSW_DNS 重定向规则"
+fi
+
+# ================= 5. Wi-Fi 7 扫描与调优 =================
+hdr "5. Wi-Fi 7 (MT7990) 无线检查与调优 (开关 $ENABLE_WIFI_TUNE)"
+if [ "$ENABLE_SCAN" -eq 1 ]; then
+	_aps="$(ap_ifaces)"
+	if [ -n "$_aps" ]; then
+		log "  附近强信号网络 (>-60dBm):"
+		for _ap in $_aps; do iwinfo "$_ap" scan 2>/dev/null || true; done | awk '
+			/^Cell/ {if (ch != "" && sig > -60) print "    ch" ch, sig "dBm", w "MHz"; ch=""; sig=-999; w="?"}
+			/Mode: Master/ {ch=$NF}
+			/Signal:/ {sig=$2+0}
+			/Channel Width:/ {w=$(NF-1)}
+			END {if (ch != "" && sig > -60) print "    ch" ch, sig "dBm", w "MHz"}' | sort -u | tee -a "$LOG"
+	fi
+fi
+if [ "$ENABLE_WIFI_TUNE" -eq 1 ]; then
+	is_dfs5 "$WIFI_5_CH" && DFS5=1
+	DIFF=0
+	for DEV in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-device$/\1/p"); do
+		case "$(uci -q get "wireless.$DEV.band" 2>/dev/null || true)" in
+			2g)
+				log "  $DEV (2.4G): 目标 ch$WIFI_24_CH ${WIFI_MODE}${WIFI_24_WIDTH}"
+				uci_ensure "wireless.$DEV.channel" "$WIFI_24_CH"
+				uci_ensure "wireless.$DEV.htmode" "${WIFI_MODE}${WIFI_24_WIDTH}"
+				;;
+			5g)
+				log "  $DEV (5G): 目标 ch$WIFI_5_CH ${WIFI_MODE}${WIFI_5_WIDTH}"
+				uci_ensure "wireless.$DEV.channel" "$WIFI_5_CH"
+				uci_ensure "wireless.$DEV.htmode" "${WIFI_MODE}${WIFI_5_WIDTH}"
+				;;
+		esac
+	done
+	WIFI_CHANGED=$DIFF
+	[ "$DFS5" -eq 1 ] && warn "5G 信道含 DFS(52-64)：重启/重载后需静默 60s 雷达检测"
+fi
+
+# ================= 6. 代理节点 TCP 延迟排行（只读，不打印敏感地址） =================
+hdr "6. 代理节点 TCP 握手延迟排行 (开关 $ENABLE_NODE_RANK)"
+if [ "$ENABLE_NODE_RANK" -eq 1 ] && have tcping && uci -q get passwall.@global[0] >/dev/null 2>&1; then
+	CUR="$(uci -q get passwall.@global[0].node 2>/dev/null || true)"
+	OUT=/tmp/.be3600-nodes
+	: > "$OUT"
+	_n=0
+	for _id in $(uci -q show passwall | sed -n "s/^passwall\.\([^.=]*\)=nodes$/\1/p"); do
+		(
+			_a="$(uci -q get "passwall.${_id}.address" 2>/dev/null || true)"
+			_pt="$(uci -q get "passwall.${_id}.port" 2>/dev/null || true)"
+			[ -n "$_a" ] && [ -n "$_pt" ] || exit 0
+			_t="$(tcping -q -c 1 -t 2 -p "$_pt" "$_a" 2>&1 | grep -o 'time=[0-9.]*' | cut -d= -f2 || true)"
+			_m=""
+			[ "$_id" = "$CUR" ] && _m="  <== 当前"
+			printf '%s\t%s\t%s%s\n' "${_t:-超时}" "$_id" "$(uci -q get "passwall.${_id}.remarks" 2>/dev/null || echo "$_id")" "$_m" >> "$OUT"
+		) &
+		_n=$((_n + 1))
+		[ $((_n % 12)) -eq 0 ] && wait
+	done
+	wait
+	log "  共测 $(wc -l < "$OUT") 个节点，最快 8 个 (ms / ID / 备注):"
+	grep -v '^超时' "$OUT" | sort -n | head -8 | sed 's/^/    /' | tee -a "$LOG"
+	rm -f "$OUT"
+else
+	log "  跳过（未安装 tcping 或未配置 PassWall）"
+fi
+
+# ================= 7. FullCone NAT =================
+hdr "7. FullCone NAT (开关 $ENABLE_FULLCONE)"
+if [ "$ENABLE_FULLCONE" -eq 1 ] && lsmod 2>/dev/null | grep -q '^nft_fullcone'; then
+	uci_ensure firewall.@defaults[0].fullcone 1
+	[ "$DIFF" -eq 1 ] && NEED_FW_RELOAD=1
+else
+	log "  当前 fullcone=$(uci -q get firewall.@defaults[0].fullcone 2>/dev/null || echo 0)"
+fi
+
+# ================= 8. 应用与验证 =================
+hdr "应用与验证"
+if [ "$APPLY" -ne 1 ]; then
+	log "以上为预演（未修改任何配置）。确认应用请执行: $0 -y"
+	exit 0
+fi
+
+commit_all
+
+if [ "$WIFI_CHANGED" -eq 1 ]; then
+	log "  重载无线 (wifi reload)..."
+	wifi reload >>"$LOG" 2>&1 || wifi up >>"$LOG" 2>&1 || true
+	_max=30
+	[ "$DFS5" -eq 1 ] && _max=90
+	_want="$(uci -q show wireless | grep -c "\.mode='ap'" || echo 0)"
+	_i=0
+	while [ "$_i" -lt "$_max" ]; do
+		_up=0
+		for _a in $(ap_ifaces); do
+			[ "$(cat "/sys/class/net/$_a/operstate" 2>/dev/null || true)" = "up" ] && _up=$((_up + 1))
+		done
+		[ "$_up" -ge "$_want" ] && break
+		sleep 3
+		_i=$((_i + 3))
+	done
+	log "  AP 接口已就绪 $_up/$_want (${_i}s)"
+	NEED_FW_RELOAD=1
+fi
+
+if [ "$NEED_FW_RELOAD" -eq 1 ] || [ "$UCI_CHANGED" -eq 1 ]; then
+	log "  重载防火墙并同步无线快速转发表..."
+	/etc/init.d/firewall reload >>"$LOG" 2>&1 || warn "防火墙重载失败"
+fi
+
+FT=" $(ft_devices) "
+log "最终转发表:$FT"
+log "配置备份: $BK"

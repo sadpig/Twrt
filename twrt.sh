@@ -102,42 +102,49 @@ PY
 
 cmd_status() {
 	local r86s_ip="${1:-192.168.11.1}"
+	local cudy_ip="${2:-10.10.8.1}"
 
 	echo "===================================================================="
 	echo " Twrt 全设备在线健康巡检"
 	echo "===================================================================="
 
-	echo "[1] R86S (${r86s_ip})"
-	if ping -c 1 -W 1000 "${r86s_ip}" >/dev/null 2>&1; then
-		local r86s_probe r86s_out
-		r86s_probe='
-			rev=$(grep "^DISTRIB_REVISION=" /etc/openwrt_release 2>/dev/null | cut -d"'"'"'" -f2 || echo unknown)
-			kern=$(uname -r)
-			pkg=$(command -v apk >/dev/null 2>&1 && echo apk || echo opkg)
-			if [ "$pkg" = "apk" ]; then
-				pw_ver=$(apk list --installed --manifest luci-app-passwall 2>/dev/null | awk "NR==1{print \$2}")
+	_probe_openwrt_ssh() {
+		local label="$1" ip="$2"
+		echo "${label} (${ip})"
+		if ping -c 1 -W 1000 "${ip}" >/dev/null 2>&1; then
+			local probe out
+			probe='
+				rev=$(grep "^DISTRIB_REVISION=" /etc/openwrt_release 2>/dev/null | cut -d"'"'"'" -f2 || echo unknown)
+				kern=$(uname -r)
+				pkg=$(command -v apk >/dev/null 2>&1 && echo apk || echo opkg)
+				if [ "$pkg" = "apk" ]; then
+					pw_ver=$(apk list --installed --manifest luci-app-passwall 2>/dev/null | awk "NR==1{print \$2}")
+				else
+					pw_ver=$(opkg list-installed luci-app-passwall 2>/dev/null | awk "{print \$3}")
+				fi
+				chn=$(wc -l < /usr/share/passwall/rules/chnlist 2>/dev/null || echo 0)
+				cca=$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || echo -)
+				qd=$(sysctl -n net.core.default_qdisc 2>/dev/null || echo -)
+				epp=$(cat /sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference 2>/dev/null || echo -)
+				pw_fix=$([ -x /etc/rc.d/S90twrt-passwall-fix ] && echo S90_ON || echo OFF)
+				pw_cnt=$(ps w | grep -E "/tmp/etc/passwall/bin/" | grep -v grep | wc -l)
+				echo "STATUS_LINE|rev=${rev}|kern=${kern}|pkg=${pkg}|pw=${pw_ver:-none}(${pw_cnt})|chn=${chn}|net=${cca}+${qd}|epp=${epp}|fix=${pw_fix}"
+			'
+			out="$(r_ssh "${ip}" 20 "${probe}" 2>/dev/null | tr -d '\r' | grep '^STATUS_LINE|' | tail -n 1 || true)"
+			if [ -n "${out}" ]; then
+				printf '%s\n' "${out}" | sed 's/^STATUS_LINE|/    在线 | /; s/|/  |  /g'
 			else
-				pw_ver=$(opkg list-installed luci-app-passwall 2>/dev/null | awk "{print \$3}")
+				echo "    在线（SSH 采集超时）"
 			fi
-			chn=$(wc -l < /usr/share/passwall/rules/chnlist 2>/dev/null || echo 0)
-			cca=$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || echo -)
-			qd=$(sysctl -n net.core.default_qdisc 2>/dev/null || echo -)
-			epp=$(cat /sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference 2>/dev/null || echo -)
-			pw_fix=$([ -x /etc/rc.d/S90twrt-passwall-fix ] && echo S90_ON || echo OFF)
-			pw_cnt=$(ps w | grep -E "/tmp/etc/passwall/bin/" | grep -v grep | wc -l)
-			echo "STATUS_LINE|rev=${rev}|kern=${kern}|pkg=${pkg}|pw=${pw_ver:-none}(${pw_cnt})|chn=${chn}|net=${cca}+${qd}|epp=${epp}|fix=${pw_fix}"
-		'
-		r86s_out="$(r_ssh "${r86s_ip}" 20 "${r86s_probe}" 2>/dev/null | tr -d '\r' | grep '^STATUS_LINE|' | tail -n 1 || true)"
-		if [ -n "${r86s_out}" ]; then
-			printf '%s\n' "${r86s_out}" | sed 's/^STATUS_LINE|/    在线 | /; s/|/  |  /g'
 		else
-			echo "    在线（SSH 采集超时）"
+			echo "    离线或不在当前网段（${ip} 不可达）"
 		fi
-	else
-		echo "    离线（${r86s_ip} 不可达）"
-	fi
+	}
 
-	echo "[2] OpenF50 / U30 Air / V50 (USB ADB)"
+	_probe_openwrt_ssh "[1] R86S" "${r86s_ip}"
+	_probe_openwrt_ssh "[2] Cudy BE3600 / TR3600 v1" "${cudy_ip}"
+
+	echo "[3] OpenF50 / U30 Air / V50 (USB ADB)"
 	if adb_ready; then
 		adb shell '
 			ver=$(cat /etc/openf50/image-version 2>/dev/null || echo unknown)
@@ -393,25 +400,26 @@ cmd_upgrade_router() {
 		exit 1
 	fi
 
-	echo "==> 上传固件 $(basename "${img_file}") 到 root@${router_ip}:/tmp/firmware.img.gz ..."
-	r_scp_put "${router_ip}" 180 "/tmp/firmware.img.gz" "${img_file}"
+	local remote_img="/tmp/$(basename "${img_file}")"
+	echo "==> 上传固件 $(basename "${img_file}") 到 root@${router_ip}:${remote_img} ..."
+	r_scp_put "${router_ip}" 180 "${remote_img}" "${img_file}"
 	echo "==> 校验固件完整性..."
-	r_ssh "${router_ip}" 60 "sysupgrade --test /tmp/firmware.img.gz"
-	echo "==> 开始保留配置升级 (sysupgrade -v /tmp/firmware.img.gz)..."
-	r_ssh "${router_ip}" 120 "sysupgrade -v /tmp/firmware.img.gz" || true
+	r_ssh "${router_ip}" 60 "sysupgrade --test \"${remote_img}\""
+	echo "==> 开始保留配置升级 (sysupgrade -v ${remote_img})..."
+	r_ssh "${router_ip}" 120 "sysupgrade -v \"${remote_img}\"" || true
 	echo "==> 路由器正在重启并完成升级，请等待约 60 秒后重连 ${router_ip}。"
 }
 
 cmd_ota() {
 	local first="${1:-r86s}"
 	local target_dev="r86s"
-	local router_ip="192.168.11.1"
+	local router_ip=""
 	local mode="upgrade"
 	local do_backup=0
 	shift 2>/dev/null || true
 
 	case "${first}" in
-		all|r86s|openf50) target_dev="${first}" ;;
+		all|r86s|cudy-tr3600|openf50) target_dev="${first}" ;;
 		--check)          target_dev="r86s"; mode="check" ;;
 		--dry-run)        target_dev="r86s"; mode="dry-run" ;;
 		--backup)         target_dev="r86s"; do_backup=1 ;;
@@ -436,18 +444,25 @@ cmd_ota() {
 		echo " Twrt 全设备统一 OTA（模式: ${mode}）"
 		echo "===================================================================="
 		echo ""
-		echo ">>> [1/2] OpenF50 / U30 Air / V50 (ADB)"
+		echo ">>> [1/3] OpenF50 / U30 Air / V50 (ADB)"
 		if adb_ready; then
 			cmd_ota openf50 "${extra_flags[@]}" || true
 		else
 			echo "    跳过: 未检测到已连接的 ADB 设备。"
 		fi
 		echo ""
-		echo ">>> [2/2] R86S (${router_ip})"
-		if ping -c 1 -W 1000 "${router_ip}" >/dev/null 2>&1; then
-			cmd_ota r86s "${router_ip}" "${extra_flags[@]}" || true
+		echo ">>> [2/3] R86S (${router_ip:-192.168.11.1})"
+		if ping -c 1 -W 1000 "${router_ip:-192.168.11.1}" >/dev/null 2>&1; then
+			cmd_ota r86s "${router_ip:-192.168.11.1}" "${extra_flags[@]}" || true
 		else
-			echo "    跳过: ${router_ip} 当前不可达。"
+			echo "    跳过: ${router_ip:-192.168.11.1} 当前不可达。"
+		fi
+		echo ""
+		echo ">>> [3/3] Cudy BE3600 / TR3600 v1 (10.10.8.1)"
+		if ping -c 1 -W 1000 "10.10.8.1" >/dev/null 2>&1; then
+			cmd_ota cudy-tr3600 "10.10.8.1" "${extra_flags[@]}" || true
+		else
+			echo "    跳过: 10.10.8.1 当前不可达（不在当前网段）。"
 		fi
 		return 0
 	fi
@@ -463,14 +478,35 @@ cmd_ota() {
 		return 0
 	fi
 
-	echo "==> 正在查询 sadpig/Twrt 最新 R86S (x86_64) Release..."
-	local r86s_tag
-	r86s_tag="$(gh api "repos/sadpig/Twrt/releases?per_page=30" --jq '[.[] | select((.draft|not) and (.prerelease|not) and (.tag_name | startswith("r86s-v")) and ([.assets[].name | endswith("combined-efi.img.gz")] | any))][0].tag_name' 2>/dev/null || true)"
-	if [ -z "${r86s_tag}" ] || [ "${r86s_tag}" = "null" ]; then
-		echo "错误: 未找到可用的 R86S Release（需含 *-combined-efi.img.gz 资产）。" >&2
+	# 从 devices.json 动态解析目标 OpenWrt 设备的默认 IP、Release 前缀与镜像匹配模式
+	local dev_meta dev_ip dev_pref dev_pat dev_suf
+	dev_meta="$(python3 - "${ROOT_DIR}/devices.json" "${target_dev}" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+for d in data["devices"]:
+    if d["id"] == sys.argv[2]:
+        print(f"{d.get('default_ip','192.168.11.1')}\t{d['release_prefix']}\t{d['asset_pattern']}")
+        sys.exit(0)
+sys.exit(1)
+PY
+	)" || {
+		echo "错误: devices.json 中未注册设备 '${target_dev}'。" >&2
+		exit 1
+	}
+	dev_ip="$(printf '%s' "${dev_meta}" | awk -F '\t' '{print $1}')"
+	dev_pref="$(printf '%s' "${dev_meta}" | awk -F '\t' '{print $2}')"
+	dev_pat="$(printf '%s' "${dev_meta}" | awk -F '\t' '{print $3}')"
+	dev_suf="${dev_pat#\*}"
+	router_ip="${router_ip:-${dev_ip}}"
+
+	echo "==> 正在查询 sadpig/Twrt 设备 [${target_dev}] 最新 Release (前缀=${dev_pref}, 资产=${dev_pat})..."
+	local rel_tag
+	rel_tag="$(gh api "repos/sadpig/Twrt/releases?per_page=30" --jq --arg p "${dev_pref}" --arg s "${dev_suf}" '[.[] | select((.draft|not) and (.prerelease|not) and (.tag_name | startswith($p)) and ([.assets[].name | endswith($s)] | any))][0].tag_name' 2>/dev/null || true)"
+	if [ -z "${rel_tag}" ] || [ "${rel_tag}" = "null" ]; then
+		echo "错误: 未找到可用的 [${target_dev}] Release（需含 ${dev_pat} 资产）。" >&2
 		exit 1
 	fi
-	echo "==> 云端最新 R86S Release: ${r86s_tag}"
+	echo "==> 云端最新 [${target_dev}] Release: ${rel_tag}"
 
 	if [ "${mode}" = "check" ]; then
 		r_ssh "${router_ip}" 20 'echo "    路由器当前版本: $(grep ^DISTRIB_REVISION= /etc/openwrt_release 2>/dev/null | cut -d"'\''" -f2 || echo unknown)"' || true
@@ -481,12 +517,12 @@ cmd_ota() {
 	tmpdir="$(mktemp -d)"
 	trap 'rm -rf "${tmpdir}"' EXIT
 
-	echo "==> 正在下载 ${r86s_tag} 固件镜像与 sha256sums..."
-	gh release download "${r86s_tag}" --repo sadpig/Twrt -D "${tmpdir}" -p "*-combined-efi.img.gz" -p "sha256sums"
-	img_file="$(find "${tmpdir}" -maxdepth 1 -type f -name "*-combined-efi.img.gz" | head -n 1 || true)"
+	echo "==> 正在下载 ${rel_tag} 固件镜像与 sha256sums..."
+	gh release download "${rel_tag}" --repo sadpig/Twrt -D "${tmpdir}" -p "${dev_pat}" -p "sha256sums"
+	img_file="$(find "${tmpdir}" -maxdepth 1 -type f -name "${dev_pat}" | head -n 1 || true)"
 	sums_file="${tmpdir}/sha256sums"
 	if [ -z "${img_file}" ] || [ ! -s "${img_file}" ]; then
-		echo "错误: 下载 R86S 固件失败。" >&2
+		echo "错误: 下载 [${target_dev}] 固件失败。" >&2
 		exit 1
 	fi
 	img_name="$(basename "${img_file}")"
@@ -501,7 +537,7 @@ cmd_ota() {
 	fi
 
 	if [ "${mode}" = "dry-run" ]; then
-		echo "==> [dry-run] 已完成 R86S (${r86s_tag}) 下载与 SHA-256 校验，未上传刷机。"
+		echo "==> [dry-run] 已完成 [${target_dev}] (${rel_tag}) 下载与 SHA-256 校验，未上传刷机。"
 		return 0
 	fi
 

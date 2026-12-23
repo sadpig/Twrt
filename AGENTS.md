@@ -19,7 +19,8 @@
   - `shared/openwrt-common/`：标准 OpenWrt 25.12 源码编译公共层（`settings.ini`、`.config`、`diy.sh`、`patches/`、`overlay-src/`、`files/`）。
 - `devices/`：
   - `devices/r86s/`：R86S (`x86_64`) 硬件驱动配置、`-O2` 优化、5 网口补丁与 `twrt-nic-tune` 网卡/IRQ 调优。
-  - `devices/openf50/`：ZTE F50 / MU300 / U30 Air / V50 (`aarch64`) 完整内核、OpenWrt 25.12.5 rootfs（自动注入 `../../shared/passwall/`）、安装器与测试集。
+  - `devices/cudy-tr3600/`：Cudy BE3600 / TR3600 v1 (`aarch64_cortex-a53`, MT7987B + MT7990 Wi-Fi 7) 设备树补丁（含 LED/PWM0/RTL8221B EEE 修复）、PPE 硬件卸载与 `99-be3600-flowtable` / `be3600-optimize` 调优。
+  - `devices/openf50/`：ZTE F50 / MU300 / U30 Air / V50 (`aarch64`) 完整内核、OpenWrt 25.12.7 rootfs（自动注入 `../../shared/passwall/`）、安装器与测试集。
   - `devices/_template/` 与 `devices/_template-imagebuilder/`：新增标准 OpenWrt 设备的即用模板目录（分别对应全源码编译与 3 分钟 ImageBuilder 极速装配）。
 - `.github/workflows/`：`ci.yml`（全检与单测）、`release-all.yml`（每次更新同步编译全设备 + prerelease 灰度试编）、`upstream-watch.yml`（每周上游雷达）、`openf50-magisk.yml`（Magisk 包）、`openf50-pages.yml`（手动 Pages 部署）。
 

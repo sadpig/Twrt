@@ -16,6 +16,7 @@
 | 设备 ID | 适用硬件 | 架构 | 包管理 | 构建引擎 | 默认管理 IP | Release 标签规则 | 详细说明 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **`r86s`** | R86S 软路由（N5105 + 双 10G `mlx4` + 双 2.5G `igc` + 1G `igb`） | `x86_64` | **`apk`** | `openwrt-source` (纯官方 OpenWrt 25.12 源码编译) | `192.168.11.1/24` (`root`/`root`) | `r86s-vYYYY.MM.DD` | [`devices/r86s/README.md`](devices/r86s/README.md) |
+| **`cudy-tr3600`** | Cudy BE3600 / TR3600 v1 Wi-Fi 7 路由（MT7987B + MT7990 + 双 2.5G） | `aarch64_cortex-a53` | **`apk`** | `openwrt-source` (纯官方 OpenWrt 25.12 + 硬件修复补丁) | `10.10.8.1/24` (`root`/`root`) | `cudy-tr3600-vYYYY.MM.DD` | [`devices/cudy-tr3600/README.md`](devices/cudy-tr3600/README.md) |
 | **`openf50`** | ZTE F50 / MU300 / U30 Air / V50 随身 Wi-Fi（Unisoc UMS9620） | `aarch64` | **`apk`** | `openf50-rootfs` (官方 OpenWrt 25.12.7 + 5.4/6.18/7.2 多内核 + Magisk) | `192.168.77.1` / `78.1` / `79.1` | `vYYYY.MM.DD` (`Latest`) | [`devices/openf50/README.md`](devices/openf50/README.md) |
 
 ---
@@ -43,7 +44,8 @@ Twrt/
 │
 ├── devices/                         # ★ 所有设备统一目录（对称结构，按目录隔离硬件差异）
 │   ├── r86s/                        #   设备 1：R86S (x86_64 驱动、-O2 优化、5 网口补丁、twrt-nic-tune)
-│   ├── openf50/                     #   设备 2：ZTE F50 / U30 Air / V50（完整内核、rootfs、安装器与测试集）
+│   ├── cudy-tr3600/                 #   设备 2：Cudy BE3600 / TR3600 v1 (MT7987B + MT7990 Wi-Fi 7 补丁与硬件流卸载调优)
+│   ├── openf50/                     #   设备 3：ZTE F50 / U30 Air / V50（完整内核、rootfs、安装器与测试集）
 │   ├── _template/                   #   ★ 源码全编译设备模板（需内核/FullCone 定制时复制即用）
 │   └── _template-imagebuilder/      #   ★ ImageBuilder 极速装配模板（官方支持路由器 3 分钟出包）
 │

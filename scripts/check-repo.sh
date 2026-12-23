@@ -94,6 +94,7 @@ bash -n \
 	scripts/check-repo.sh \
 	shared/openwrt-common/diy.sh \
 	devices/r86s/diy.sh \
+	devices/cudy-tr3600/diy.sh \
 	devices/_template/diy.sh
 
 sh -n \
@@ -106,6 +107,9 @@ sh -n \
 	devices/r86s/files/usr/sbin/twrt-nic-tune \
 	devices/r86s/files/etc/init.d/twrt-nic-tune \
 	devices/r86s/files/etc/hotplug.d/net/50-twrt-nic-tuning \
+	devices/cudy-tr3600/files/etc/hotplug.d/net/99-be3600-flowtable \
+	devices/cudy-tr3600/files/etc/uci-defaults/99-z-cudy-tr3600 \
+	devices/cudy-tr3600/files/usr/sbin/be3600-optimize \
 	devices/openf50/openwrt/build-rootfs.sh \
 	devices/openf50/openwrt/luci-overlay/etc/uci-defaults/91-openf50-luci \
 	devices/openf50/openwrt/luci-overlay/etc/uci-defaults/92-openf50-passwall \
@@ -129,7 +133,10 @@ if command -v shellcheck >/dev/null 2>&1; then
 		shared/openwrt-common/files/etc/uci-defaults/99-twrt-security \
 		shared/openwrt-common/files/usr/sbin/twrt-upgrade \
 		shared/openwrt-common/files/usr/sbin/twrt-pkg-upgrade \
-		devices/r86s/files/usr/sbin/twrt-nic-tune
+		devices/r86s/files/usr/sbin/twrt-nic-tune \
+		devices/cudy-tr3600/files/etc/hotplug.d/net/99-be3600-flowtable \
+		devices/cudy-tr3600/files/etc/uci-defaults/99-z-cudy-tr3600 \
+		devices/cudy-tr3600/files/usr/sbin/be3600-optimize
 fi
 
 echo "==> [3/5] 校验 OpenF50 核心静态与安全单元测试..."
