@@ -204,34 +204,65 @@ PY
 # 3. 在线同步加固、PassWall 自愈、规则刷新与原版软件包升级
 #--------------------------------------------------------------------
 cmd_apply_live() {
-	local router_ip="${1:-192.168.11.1}"
+	local first="${1:-r86s}"
+	local dev_id="r86s"
+	local router_ip="192.168.11.1"
 	local common_files="${SHARED_COMMON}/files"
-	local r86s_files="${ROOT_DIR}/devices/r86s/files"
 
-	echo "==> 正在将 Twrt 安全加固、R86S 网卡调优与共享层全套工具同步至 root@${router_ip} ..."
+	case "${first}" in
+		r86s)
+			dev_id="r86s"
+			router_ip="${2:-192.168.11.1}"
+			;;
+		cudy-tr3600)
+			dev_id="cudy-tr3600"
+			router_ip="${2:-10.10.8.1}"
+			;;
+		*)
+			dev_id="r86s"
+			router_ip="${first}"
+			;;
+	esac
+
+	local dev_files="${ROOT_DIR}/devices/${dev_id}/files"
+	echo "==> 正在将 Twrt 安全加固、设备 [${dev_id}] 专属优化与共享层全套工具同步至 root@${router_ip} ..."
 	r_ssh "${router_ip}" 30 "mkdir -p /usr/sbin /usr/lib/twrt /etc/init.d /etc/hotplug.d/net /etc/apk/keys" >/dev/null
 	r_scp_put "${router_ip}" 30 "/etc/banner" "${common_files}/etc/banner"
 	r_scp_put "${router_ip}" 30 "/etc/apk/keys/openwrt-passwall-build.pem" "${common_files}/etc/apk/keys/openwrt-passwall-build.pem"
 	r_scp_put "${router_ip}" 30 "/usr/sbin/" \
 		"${common_files}/usr/sbin/twrt-upgrade" \
 		"${common_files}/usr/sbin/twrt-pkg-upgrade" \
-		"${r86s_files}/usr/sbin/twrt-nic-tune" \
 		"${SHARED_PW}/twrt-passwall-fix"
 	r_scp_put "${router_ip}" 30 "/usr/lib/twrt/passwall-defaults.sh" "${SHARED_PW}/passwall-defaults.sh"
-	r_scp_put "${router_ip}" 30 "/etc/hotplug.d/net/50-twrt-nic-tuning" "${r86s_files}/etc/hotplug.d/net/50-twrt-nic-tuning"
 	r_scp_put "${router_ip}" 30 "/etc/init.d/twrt-passwall-fix" "${SHARED_PW}/twrt-passwall-fix.init"
-	r_scp_put "${router_ip}" 30 "/etc/init.d/twrt-nic-tune" "${r86s_files}/etc/init.d/twrt-nic-tune"
 	r_scp_put "${router_ip}" 30 "/tmp/99-twrt-security" "${common_files}/etc/uci-defaults/99-twrt-security"
 
-	local apply_cmd='
-		chmod +x /usr/sbin/twrt-upgrade /usr/sbin/twrt-pkg-upgrade /usr/sbin/twrt-nic-tune /usr/sbin/twrt-passwall-fix /usr/lib/twrt/passwall-defaults.sh /etc/hotplug.d/net/50-twrt-nic-tuning /etc/init.d/twrt-nic-tune /etc/init.d/twrt-passwall-fix
-		printf "TWRT_DEVICE_ID='\''r86s'\''\nTWRT_RELEASE_PREFIX='\''r86s-v'\''\nTWRT_ASSET_SUFFIX='\''combined-efi.img.gz'\''\n" > /etc/twrt-device
-		pw_cfg_before=$(md5sum /etc/config/passwall 2>/dev/null | awk "{print \$1}" || true)
-		pw_fix_out=$(/usr/sbin/twrt-passwall-fix 2>&1 || true)
-		[ -n "$pw_fix_out" ] && echo "$pw_fix_out"
+	local dev_rel_pref="r86s-v"
+	local dev_asset_suf="combined-efi.img.gz"
+	local extra_uci=""
+	if [ "${dev_id}" = "cudy-tr3600" ]; then
+		dev_rel_pref="cudy-tr3600-v"
+		dev_asset_suf="cudy_tr3600-v1-squashfs-sysupgrade.bin"
+		r_scp_put "${router_ip}" 30 "/usr/sbin/be3600-optimize" "${dev_files}/usr/sbin/be3600-optimize"
+		r_scp_put "${router_ip}" 30 "/etc/hotplug.d/net/99-be3600-flowtable" "${dev_files}/etc/hotplug.d/net/99-be3600-flowtable"
+		r_scp_put "${router_ip}" 30 "/tmp/99-z-cudy-tr3600" "${dev_files}/etc/uci-defaults/99-z-cudy-tr3600"
+		extra_uci="sh /tmp/99-z-cudy-tr3600; rm -f /tmp/99-z-cudy-tr3600;"
+	else
+		r_scp_put "${router_ip}" 30 "/usr/sbin/twrt-nic-tune" "${dev_files}/usr/sbin/twrt-nic-tune"
+		r_scp_put "${router_ip}" 30 "/etc/hotplug.d/net/50-twrt-nic-tuning" "${dev_files}/etc/hotplug.d/net/50-twrt-nic-tuning"
+		r_scp_put "${router_ip}" 30 "/etc/init.d/twrt-nic-tune" "${dev_files}/etc/init.d/twrt-nic-tune"
+	fi
+
+	local apply_cmd="
+		chmod +x /usr/sbin/twrt-upgrade /usr/sbin/twrt-pkg-upgrade /usr/sbin/twrt-passwall-fix /usr/lib/twrt/passwall-defaults.sh /etc/init.d/twrt-passwall-fix /usr/sbin/twrt-nic-tune /usr/sbin/be3600-optimize /etc/hotplug.d/net/* /etc/init.d/twrt-nic-tune 2>/dev/null || true
+		printf \"TWRT_DEVICE_ID='${dev_id}'\nTWRT_RELEASE_PREFIX='${dev_rel_pref}'\nTWRT_ASSET_SUFFIX='${dev_asset_suf}'\n\" > /etc/twrt-device
+		pw_cfg_before=\$(md5sum /etc/config/passwall 2>/dev/null | awk '{print \$1}' || true)
+		pw_fix_out=\$(/usr/sbin/twrt-passwall-fix 2>&1 || true)
+		[ -n \"\$pw_fix_out\" ] && echo \"\$pw_fix_out\"
 		sh /tmp/99-twrt-security
 		rm -f /tmp/99-twrt-security
-		pw_cfg_after=$(md5sum /etc/config/passwall 2>/dev/null | awk "{print \$1}" || true)
+		${extra_uci}
+		pw_cfg_after=\$(md5sum /etc/config/passwall 2>/dev/null | awk '{print \$1}' || true)
 
 		/etc/init.d/sysctl restart 2>/dev/null || true
 		/etc/init.d/zram start 2>/dev/null || true
@@ -241,13 +272,13 @@ cmd_apply_live() {
 		/etc/init.d/nginx reload 2>/dev/null || true
 		/etc/init.d/dnsmasq reload 2>/dev/null || true
 		/etc/init.d/firewall reload 2>/dev/null || true
-		if { [ -n "$pw_fix_out" ] || [ "$pw_cfg_before" != "$pw_cfg_after" ]; } && [ "$(uci -q get passwall.@global[0].enabled)" = "1" ] && [ -x /etc/init.d/passwall ]; then
+		if { [ -n \"\$pw_fix_out\" ] || [ \"\$pw_cfg_before\" != \"\$pw_cfg_after\" ]; } && [ \"\$(uci -q get passwall.@global[0].enabled)\" = \"1\" ] && [ -x /etc/init.d/passwall ]; then
 			/etc/init.d/passwall restart 2>/dev/null || true
 		fi
 		rm -rf /tmp/luci-*
-	'
+	"
 	r_ssh "${router_ip}" 120 "${apply_cmd}"
-	echo "==> 在线路由器 ${router_ip} 已同步为最新 Twrt 状态！"
+	echo "==> 在线设备 [${dev_id}] (${router_ip}) 已同步为最新 Twrt 状态！"
 }
 
 cmd_fix_passwall() {
@@ -313,8 +344,8 @@ cmd_update_rules() {
 	local target="${1:-all}"
 
 	if [ "${target}" = "all" ]; then
-		cmd_update_rules 192.168.11.1 || true
-		echo ""
+		ping -c 1 -W 1000 192.168.11.1 >/dev/null 2>&1 && { cmd_update_rules 192.168.11.1 || true; echo ""; }
+		ping -c 1 -W 1000 10.10.8.1 >/dev/null 2>&1 && { cmd_update_rules 10.10.8.1 || true; echo ""; }
 		cmd_update_rules adb || true
 		return 0
 	fi
@@ -348,8 +379,8 @@ cmd_upgrade_pkgs() {
 	esac
 
 	if [ "${target}" = "all" ]; then
-		cmd_upgrade_pkgs 192.168.11.1 "${extra_flag}" || true
-		echo ""
+		ping -c 1 -W 1000 192.168.11.1 >/dev/null 2>&1 && { cmd_upgrade_pkgs 192.168.11.1 "${extra_flag}" || true; echo ""; }
+		ping -c 1 -W 1000 10.10.8.1 >/dev/null 2>&1 && { cmd_upgrade_pkgs 10.10.8.1 "${extra_flag}" || true; echo ""; }
 		cmd_upgrade_pkgs adb "${extra_flag}" || true
 		return 0
 	fi
@@ -379,7 +410,7 @@ backup_router_config() {
 	local ts bkp_local
 	mkdir -p "${bkp_dir}"
 	ts="$(date +'%Y%m%d-%H%M%S')"
-	bkp_local="${bkp_dir}/r86s-config-${ts}.tar.gz"
+	bkp_local="${bkp_dir}/twrt-config-${router_ip}-${ts}.tar.gz"
 	echo "==> 正在从 root@${router_ip} 导出并拉取升级前配置备份至 ${bkp_local} ..."
 	r_ssh "${router_ip}" 60 "sysupgrade -b /tmp/twrt-pre-ota-backup.tar.gz" >/dev/null
 	r_scp_get "${router_ip}" 60 "/tmp/twrt-pre-ota-backup.tar.gz" "${bkp_local}"
@@ -572,7 +603,7 @@ case "${1:-help}" in
 	promote)        cmd_promote "${2:-}" ;;
 	check)          exec "${ROOT_DIR}/scripts/check-repo.sh" ;;
 	build)          cmd_build "${2:-r86s}" "${3:-all}" ;;
-	apply-live)     cmd_apply_live "${2:-192.168.11.1}" ;;
+	apply-live)     shift; cmd_apply_live "$@" ;;
 	fix-passwall)   cmd_fix_passwall "${2:-192.168.11.1}" ;;
 	update-rules)   cmd_update_rules "${2:-all}" ;;
 	upgrade-pkgs)   shift; cmd_upgrade_pkgs "$@" ;;

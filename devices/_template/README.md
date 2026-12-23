@@ -1,8 +1,8 @@
 # 新设备接入模板 (`devices/_template/`)
 
 本目录用于基于官方 **[OpenWrt (`https://github.com/openwrt/openwrt`, `openwrt-25.12`)](https://github.com/openwrt/openwrt)** 快速扩展支持新的硬件设备（如 x86_64 软路由、Rockchip / NanoPi、MediaTek MT798x 等）。新设备会自动继承：
-- **`shared/openwrt-common/`**：OpenWrt `25.12` 基线、FullCone NAT、BBR+FQ、Nginx+Vantage、安全加固与 `twrt-upgrade` OTA 升级脚本；
-- **`shared/passwall/`**：PassWall 26.12 上游缺陷自愈、S90 开机防回退服务与“国内直连 / 海外全端口代理”分流基线。
+- **`shared/openwrt-common/`**：官方 OpenWrt `25.12` + 原生 `apk` 基线、FullCone NAT、BBR+FQ、Nginx+Vantage 中文、安全加固（默认 `root`/`root`）、`/etc/twrt-device` 多设备通用 `twrt-upgrade` 与 `twrt-pkg-upgrade`；
+- **`shared/passwall/`**：PassWall 26.12 上游 6 文件缺陷自愈、S90 开机防回退服务与“国内 + 外企直连 / 海外全端口代理”分流基线。
 
 ## 3 步新增一台设备
 

@@ -5,7 +5,7 @@
 ## 硬件与网络预设
 
 - **处理器与内存**：Intel N5105 / N6005（`x86_64`，开启 `-O2` 编译优化 + Intel 微码 + ZRAM 压缩交换）
-- **默认管理信息**：LAN IP `192.168.11.1/24`，用户名 `root`，默认密码 `root`，本地域名 `twrt.lan` / `pw`
+- **默认管理信息**：LAN IP `192.168.11.1/24`，用户名 `root`，默认密码 `root`，Release 标签 `r86s-vYYYY.MM.DD`，纯官方 OpenWrt 25.12 + 原生 `apk` 包管理。
 - **默认 5 网口拓扑**（`patches/def_set_interfaces_lan_wan.patch`）：
   - `br-lan`：`eth0`、`eth1`（Intel `igc` 2.5GbE）+ `eth2`（Intel `igb` 1GbE）+ `eth3`（Mellanox `mlx4` 10G SFP+）
   - `wan` / `wan6`：`eth4`（Mellanox `mlx4` 10G SFP+）

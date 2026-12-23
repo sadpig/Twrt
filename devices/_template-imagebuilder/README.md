@@ -2,8 +2,8 @@
 
 适合 **官方 OpenWrt 25.12 已原生支持、无需自编内核补丁** 的路由器（如 NanoPi R6S / R4S、MediaTek MT7986/Filogic、树莓派 4/5、普通 N100 x86_64 软路由等）。  
 相比 `openwrt-source` 全源码编译（~2 小时），本模板直接基于官方 OpenWrt 25.12 APK ImageBuilder 装配，**约 3 分钟即可在云端编译并发布完整固件**，同时完整内置：
-- **`shared/passwall/`**：官方 PassWall + `S90twrt-passwall-fix` 自愈服务 + 国内直连 / 海外全端口代理基线；
-- **`shared/openwrt-common/files/`**：Twrt 安全加固（`root`/`root`、Nginx+Vantage 中文、BBR+FQ、`twrt-upgrade`）。
+- **`shared/passwall/`**：官方最新 PassWall + 官方最新 Xray/Sing-Box/Hysteria2 + `S90twrt-passwall-fix` 自愈服务 + 国内与外企直连基线；
+- **`shared/openwrt-common/files/`**：Twrt 安全加固（统一 `root`/`root`、Nginx+Vantage 中文、BBR+FQ、`/etc/twrt-device` 多设备 `twrt-upgrade` 与 `twrt-pkg-upgrade`）。
 
 ## 3 步极速接入
 

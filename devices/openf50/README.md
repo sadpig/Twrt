@@ -1,6 +1,6 @@
 # OpenF50 — 在 ZTE F50 / MU300 与 U30 Air 上运行 Linux
 
-> OpenF50 是 [mu300-linux](https://github.com/dikeckaan/mu300-linux) 的社区分支，现已整合进 **[Twrt (`sadpig/Twrt`)](https://github.com/sadpig/Twrt)** 多设备统一固件仓库（`devices/openf50/`）：支持 ZTE F50 / MU300、U30 Air、V50，内置 iStore、Vantage 主题、PassWall 26.12 全量上游缺陷自愈及国内直连/海外全端口代理基线（共享根目录 `shared/passwall/`）。
+> OpenF50 是 [mu300-linux](https://github.com/dikeckaan/mu300-linux) 的社区分支，现已整合进 **[Twrt (`sadpig/Twrt`)](https://github.com/sadpig/Twrt)** 多设备统一固件仓库（`devices/openf50/`）：基于官方 OpenWrt `25.12.7` + 原生 `apk`，支持 ZTE F50 / MU300、U30 Air、V50，统一默认登录凭据 `root` / `root` 与 Release 标签 `openf50-vYYYY.MM.DD`，内置 iStore、Vantage 主题、官方最新 PassWall / Xray / Sing-Box / Hysteria2、6 文件缺陷自愈、外企直连规则库与 `twrt-pkg-upgrade` 在线追平工具。
 
 [![Latest Release](https://img.shields.io/github/v/release/sadpig/Twrt?logo=github)](https://github.com/sadpig/Twrt/releases/latest)
 [![Total Downloads](https://img.shields.io/github/downloads/sadpig/Twrt/total?color=blue&logo=github)](https://github.com/sadpig/Twrt/releases)

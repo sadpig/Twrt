@@ -1,5 +1,5 @@
 #!/bin/sh /etc/rc.common
-# Twrt: 在 PassWall (START=99) 启动前自动校验并修补 PassWall 上游缺陷（防止 opkg 升级覆盖补丁）
+# Twrt: 在 PassWall (START=99) 启动前自动校验并修补 PassWall 上游缺陷（防止 apk 升级覆盖补丁）
 
 START=90
 
