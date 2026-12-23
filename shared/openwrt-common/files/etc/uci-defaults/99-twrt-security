@@ -151,6 +151,14 @@ start() {
 EOF
 		chmod 755 /etc/init.d/autocore
 	fi
+	# 清理早期残留于 /etc/rc.local 中与 twrt-nic-tune 冲突的手工调优片段（performance 锁频与 8192 Ring）
+	if [ -f /etc/rc.local ] && grep -q "lock CPU governor to performance" /etc/rc.local 2>/dev/null; then
+		sed -i \
+			-e '/# Performance tuning: lock CPU governor to performance/d' \
+			-e '/scaling_governor.*performance/d' \
+			-e '/ethtool -G eth[34] rx 8192 tx 8192/d' \
+			/etc/rc.local 2>/dev/null || true
+	fi
 	/usr/sbin/twrt-nic-tune 2>/dev/null || true
 fi
 

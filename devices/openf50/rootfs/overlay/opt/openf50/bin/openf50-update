@@ -216,10 +216,10 @@ latest_release() {
     # the redirect of /releases/latest names the tag for free (curl or wget, both here)
     if have curl; then
         _t=$(curl -fsSI --connect-timeout 15 --max-time 40 "https://github.com/$REPO/releases/latest" 2>/dev/null \
-            | sed -n 's#^[Ll]ocation:.*/tag/\([^ ]*\).*#\1#p' | tail -n 1)
+            | tr -d '\r' | sed -n 's#^[Ll]ocation:.*/tag/\([^ ]*\).*#\1#p' | tail -n 1)
     else
         _t=$(wget --spider -S -T 30 "https://github.com/$REPO/releases/latest" 2>&1 \
-            | sed -n 's#^[Ll]ocation:.*/tag/\([^ ]*\).*#\1#p' | tail -n 1)
+            | tr -d '\r' | sed -n 's#^[Ll]ocation:.*/tag/\([^ ]*\).*#\1#p' | tail -n 1)
     fi
     [ -n "$_t" ] && { printf '%s\n' "$_t"; return 0; }
     fetch_stdout "https://api.github.com/repos/$REPO/releases/latest" \

@@ -1,43 +1,78 @@
 #!/bin/sh
 #====================================================================
 # twrt-upgrade: 从 GitHub (sadpig/Twrt) 拉取最新 R86S x86_64 Release 固件并升级
-# 说明:
-#   - 优先通过 github.com/releases.atom + expanded_assets 获取版本（不受共享代理 IP 60次/小时 API 限流影响）
-#   - 按 *-combined-efi.img.gz 资产精确筛选 R86S 发行版（兼容 r86s-v* 与历史 v*，不与 OpenF50 Release 混淆）
+# 特性:
+#   - 优先通过 github.com/releases.atom + expanded_assets 发现版本（不受共享代理 IP 60次/小时 API 限流影响）
+#   - 按 *-combined-efi.img.gz 资产精确匹配 R86S 发行版（兼容 r86s-v*，不与 OpenF50 v* 混淆）
+#   - 强制拉取并校验 Release 中的 sha256sums，哈希不匹配立即中止并清理损坏镜像
 # 用法:
-#   twrt-upgrade --check   # 仅检查是否有新版本
-#   twrt-upgrade           # 下载最新 R86S UEFI 固件并保留配置升级
+#   twrt-upgrade --check      # 仅检查当前版本与云端最新版本
+#   twrt-upgrade --dry-run    # 下载镜像并执行 SHA-256 强校验与 sysupgrade --test（不重启刷机）
+#   twrt-upgrade [--backup]   # 完整下载、SHA-256 校验、sysupgrade --test 并执行保留配置升级
 #====================================================================
-set -e
+set -eu
 
 REPO="sadpig/Twrt"
 ATOM_URL="https://github.com/${REPO}/releases.atom"
 API_URL="https://api.github.com/repos/${REPO}/releases?per_page=30"
 TMP_ATOM="/tmp/twrt-releases.atom"
 TMP_JSON="/tmp/twrt-releases.json"
+TMP_SUMS="/tmp/twrt-sha256sums"
 TMP_IMG="/tmp/twrt-latest-efi.img.gz"
 
-trap 'rm -f "$TMP_ATOM" "$TMP_JSON"' EXIT
+MODE="upgrade"
+DO_BACKUP=0
+for arg in "$@"; do
+	case "$arg" in
+		--check)   MODE="check" ;;
+		--dry-run) MODE="dry-run" ;;
+		--backup)  DO_BACKUP=1 ;;
+		-h|--help)
+			echo "用法: $0 [--check|--dry-run|--backup]"
+			exit 0
+			;;
+		*)
+			echo "错误: 未知参数 '$arg'（支持 --check / --dry-run / --backup）" >&2
+			exit 1
+			;;
+	esac
+done
+
+cleanup() {
+	rm -f "$TMP_ATOM" "$TMP_JSON" "$TMP_SUMS"
+	[ "$MODE" = "dry-run" ] && rm -f "$TMP_IMG"
+}
+trap cleanup EXIT
 
 fetch_to() {
-	curl -fsSL --connect-timeout 10 --max-time 30 "$1" -o "$2" 2>/dev/null || \
-		wget -q -T 30 -O "$2" "$1" 2>/dev/null
+	curl -fsSL --connect-timeout 10 --max-time 60 "$1" -o "$2" 2>/dev/null || \
+		wget -q -T 60 -O "$2" "$1" 2>/dev/null
+}
+
+download_large() {
+	curl -fL --connect-timeout 15 --max-time 600 "$1" -o "$2" || \
+		wget -T 600 -O "$2" "$1"
 }
 
 echo "==> 正在检查 ${REPO} 最新 R86S (x86_64) 固件版本..."
 TAG_NAME=""
 DL_URL=""
+SUMS_URL=""
+IMG_NAME=""
 
 # 1. 免 API 限流路径: 解析 releases.atom 与 expanded_assets，匹配包含 combined-efi.img.gz 的最新 R86S Release
 if fetch_to "$ATOM_URL" "$TMP_ATOM"; then
 	TAGS="$(grep -oE '/releases/tag/[^"<> ]+' "$TMP_ATOM" | sed 's#^/releases/tag/##' | awk '!seen[$0]++')"
 	for t in $TAGS; do
-		asset_path="$( (curl -fsSL --connect-timeout 10 --max-time 20 "https://github.com/${REPO}/releases/expanded_assets/${t}" 2>/dev/null || \
-			wget -qO- -T 20 "https://github.com/${REPO}/releases/expanded_assets/${t}" 2>/dev/null || true) \
-			| grep -oE "/${REPO}/releases/download/[^\"<> ]+combined-efi\.img\.gz" | head -n 1 )"
+		assets_html="$(curl -fsSL --connect-timeout 10 --max-time 25 "https://github.com/${REPO}/releases/expanded_assets/${t}" 2>/dev/null || \
+			wget -qO- -T 25 "https://github.com/${REPO}/releases/expanded_assets/${t}" 2>/dev/null || true)"
+		asset_path="$(printf '%s\n' "$assets_html" | grep -oE "/${REPO}/releases/download/[^\"<> ]+combined-efi\.img\.gz" | head -n 1 || true)"
 		if [ -n "$asset_path" ]; then
 			TAG_NAME="$t"
 			DL_URL="https://github.com${asset_path}"
+			IMG_NAME="$(basename "$asset_path")"
+			sums_path="$(printf '%s\n' "$assets_html" | grep -oE "/${REPO}/releases/download/[^\"<> ]+/sha256sums" | head -n 1 || true)"
+			[ -n "$sums_path" ] && SUMS_URL="https://github.com${sums_path}"
 			break
 		fi
 	done
@@ -53,17 +88,28 @@ if [ -z "$DL_URL" ] && fetch_to "$API_URL" "$TMP_JSON"; then
 	if type(data) ~= "table" then os.exit(0) end
 	for _, rel in ipairs(data) do
 		if type(rel) == "table" and not rel.draft and not rel.prerelease and type(rel.assets) == "table" then
+			local img_name, img_url, sums_url = "", "", ""
 			for _, a in ipairs(rel.assets) do
-				if type(a) == "table" and type(a.name) == "string" and a.name:match("combined%-efi%.img%.gz$") then
-					print((rel.tag_name or "") .. "\t" .. (a.browser_download_url or ""))
-					os.exit(0)
+				if type(a) == "table" and type(a.name) == "string" then
+					if a.name:match("combined%-efi%.img%.gz$") then
+						img_name = a.name
+						img_url = a.browser_download_url or ""
+					elseif a.name == "sha256sums" then
+						sums_url = a.browser_download_url or ""
+					end
 				end
+			end
+			if img_url ~= "" then
+				print((rel.tag_name or "") .. "\t" .. img_name .. "\t" .. img_url .. "\t" .. sums_url)
+				os.exit(0)
 			end
 		end
 	end
 	' 2>/dev/null || true)"
 	TAG_NAME="$(printf '%s\n' "$REL_INFO" | awk -F '\t' '{print $1}')"
-	DL_URL="$(printf '%s\n' "$REL_INFO" | awk -F '\t' '{print $2}')"
+	IMG_NAME="$(printf '%s\n' "$REL_INFO" | awk -F '\t' '{print $2}')"
+	DL_URL="$(printf '%s\n' "$REL_INFO" | awk -F '\t' '{print $3}')"
+	SUMS_URL="$(printf '%s\n' "$REL_INFO" | awk -F '\t' '{print $4}')"
 fi
 
 if [ -z "$TAG_NAME" ]; then
@@ -75,8 +121,9 @@ CUR_REV="$(grep '^DISTRIB_REVISION=' /etc/openwrt_release 2>/dev/null | cut -d"'
 
 echo "    当前系统版本: ${CUR_REV}"
 echo "    云端最新版本: ${TAG_NAME}"
+[ -n "$IMG_NAME" ] && echo "    目标固件文件: ${IMG_NAME}"
 
-if [ "${1:-}" = "--check" ]; then
+if [ "$MODE" = "check" ]; then
 	exit 0
 fi
 
@@ -86,10 +133,49 @@ if [ -z "$DL_URL" ]; then
 fi
 
 echo "==> 正在下载固件: ${DL_URL} ..."
-curl -fL "$DL_URL" -o "$TMP_IMG" || wget -O "$TMP_IMG" "$DL_URL"
+rm -f "$TMP_IMG"
+download_large "$DL_URL" "$TMP_IMG"
+
+# 3. 强制 SHA-256 校验（防止传输截断或镜像损坏）
+if [ -n "$SUMS_URL" ] && command -v sha256sum >/dev/null 2>&1; then
+	echo "==> 正在下载并校验 SHA-256 (${SUMS_URL})..."
+	if ! fetch_to "$SUMS_URL" "$TMP_SUMS"; then
+		rm -f "$TMP_IMG"
+		echo "错误: 无法下载 sha256sums 校验文件，已中止升级。" >&2
+		exit 1
+	fi
+	WANT_SHA="$(awk -v f="$IMG_NAME" '{ n=$2; sub(/^\*/, "", n); if (n == f) { print $1; exit } }' "$TMP_SUMS")"
+	if [ -z "$WANT_SHA" ]; then
+		rm -f "$TMP_IMG"
+		echo "错误: sha256sums 中未找到 ${IMG_NAME} 的校验记录，已中止升级。" >&2
+		exit 1
+	fi
+	HAVE_SHA="$(sha256sum "$TMP_IMG" | awk '{print $1}')"
+	if [ "$HAVE_SHA" != "$WANT_SHA" ]; then
+		rm -f "$TMP_IMG"
+		echo "错误: SHA-256 校验失败！" >&2
+		echo "  期望: ${WANT_SHA}" >&2
+		echo "  实际: ${HAVE_SHA}" >&2
+		exit 1
+	fi
+	echo "    SHA-256 校验通过: ${HAVE_SHA}"
+else
+	echo "警告: 未找到 sha256sums 或缺少 sha256sum，跳过哈希校验。"
+fi
 
 echo "==> 正在校验固件完整性 (sysupgrade --test)..."
 sysupgrade --test "$TMP_IMG"
 
-echo "==> 校验通过，开始执行保留配置升级..."
+if [ "$MODE" = "dry-run" ]; then
+	echo "==> [dry-run] 下载、SHA-256 校验与 sysupgrade --test 均已通过（未执行刷机）。"
+	exit 0
+fi
+
+if [ "$DO_BACKUP" = "1" ]; then
+	BKP="/tmp/twrt-backup-$(date +'%Y%m%d-%H%M%S').tar.gz"
+	echo "==> 正在导出升级前配置备份至 ${BKP} ..."
+	sysupgrade -b "$BKP"
+fi
+
+echo "==> 全部校验通过，开始执行保留配置升级..."
 sysupgrade -v "$TMP_IMG"

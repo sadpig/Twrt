@@ -83,9 +83,10 @@ Twrt/
 ./twrt.sh fix-passwall 192.168.11.1   # R86S (SSH)
 ./twrt.sh fix-passwall adb            # ZTE F50 / U30 Air / V50 (USB ADB)
 
-# 4. R86S 完整在线同步与 OTA 固件升级
-./twrt.sh apply-live 192.168.11.1     # 同步加固、网卡调优与共享 PassWall 层
-./twrt.sh ota 192.168.11.1            # 拉取最新 r86s-v* 固件并保留配置刷机
+# 4. 统一 OTA 升级与在线同步（内置 SHA-256 强校验与 --dry-run 预演）
+./twrt.sh apply-live 192.168.11.1                # R86S 在线同步加固、网卡调优与共享 PassWall 层
+./twrt.sh ota r86s 192.168.11.1 --dry-run        # 预演 R86S 下载与 SHA-256 校验（去掉 --dry-run 即刷机）
+./twrt.sh ota openf50 --check                    # 检查在线 F50/U30 Air 新版本（去掉 --check 即执行 openf50-update apply）
 
 # 5. 本地编译指定设备（Linux 环境）
 ./twrt.sh build r86s all              # 或分步: clone / prepare / menuconfig / compile

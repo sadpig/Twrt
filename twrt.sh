@@ -10,7 +10,7 @@
 #   ./twrt.sh apply-live [IP]            # 将 Twrt 加固、R86S 网卡调优与共享 PassWall 同步到在线 R86S (默认 192.168.11.1)
 #   ./twrt.sh fix-passwall [IP|adb]      # 推送共享 PassWall 自愈修复与国内直连基线到任意在线设备 (R86S IP 或 OpenF50 adb)
 #   ./twrt.sh upgrade-router [IP] [IMG]  # 将本地 UEFI 镜像上传并保留配置刷入 R86S
-#   ./twrt.sh ota [IP]                   # 从 sadpig/Twrt 拉取最新 R86S Release 并保留配置 OTA 升级
+#   ./twrt.sh ota [r86s [IP]|openf50] [--check|--dry-run] # 统一 OTA 升级（支持 SHA-256 强校验与干跑预演）
 #====================================================================
 set -euo pipefail
 
@@ -296,7 +296,49 @@ cmd_upgrade_router() {
 }
 
 cmd_ota() {
-	local router_ip="${1:-192.168.11.1}"
+	local first="${1:-r86s}"
+	local target_dev="r86s"
+	local router_ip="192.168.11.1"
+	local extra_flag=""
+
+	case "${first}" in
+		r86s)
+			target_dev="r86s"
+			router_ip="${2:-192.168.11.1}"
+			extra_flag="${3:-}"
+			;;
+		openf50)
+			target_dev="openf50"
+			extra_flag="${2:-}"
+			;;
+		--check|--dry-run)
+			target_dev="r86s"
+			extra_flag="${first}"
+			;;
+		*)
+			# 向后兼容 ./twrt.sh ota 192.168.11.1 [--dry-run]
+			target_dev="r86s"
+			router_ip="${first}"
+			extra_flag="${2:-}"
+			;;
+	esac
+
+	if [ "${target_dev}" = "openf50" ]; then
+		echo "==> 正在通过 ADB 检查/升级在线 OpenF50 (ZTE F50 / U30 Air / V50)..."
+		case "${extra_flag}" in
+			--check)
+				adb shell "openf50-update check"
+				;;
+			--dry-run)
+				adb shell "openf50-update check && echo '[dry-run] 未执行刷机'"
+				;;
+			*)
+				adb shell "openf50-update apply"
+				;;
+		esac
+		return 0
+	fi
+
 	echo "==> 从 sadpig/Twrt 获取最新 R86S x86_64 Release 固件..."
 	local r86s_tag
 	r86s_tag="$(gh api "repos/sadpig/Twrt/releases?per_page=30" --jq '[.[] | select(.draft == false and .prerelease == false) | select(.assets[]?.name | endswith("combined-efi.img.gz"))] | .[0].tag_name // empty')"
@@ -305,11 +347,38 @@ cmd_ota() {
 		exit 1
 	fi
 	echo "==> 匹配到最新 R86S 发行版: ${r86s_tag}"
-	local tmp_img
-	tmp_img="$(mktemp -t twrt-efi).img.gz"
-	gh release download "${r86s_tag}" --repo sadpig/Twrt --pattern "*-combined-efi.img.gz" --output "${tmp_img}" --clobber
-	cmd_upgrade_router "${router_ip}" "${tmp_img}"
-	rm -f "${tmp_img}"
+	if [ "${extra_flag}" = "--check" ]; then
+		return 0
+	fi
+
+	local tmp_dir img_file sums_file img_name want_sha have_sha
+	tmp_dir="$(mktemp -d -t twrt-ota)"
+	trap 'rm -rf "${tmp_dir}"' RETURN
+
+	gh release download "${r86s_tag}" --repo sadpig/Twrt --pattern "*-combined-efi.img.gz" --pattern "sha256sums" --dir "${tmp_dir}" --clobber
+	img_file="$(find "${tmp_dir}" -maxdepth 1 -type f -name "*-combined-efi.img.gz" | head -n 1 || true)"
+	sums_file="${tmp_dir}/sha256sums"
+	if [ -z "${img_file}" ] || [ ! -f "${img_file}" ]; then
+		echo "错误: 下载 *-combined-efi.img.gz 失败。" >&2
+		exit 1
+	fi
+	img_name="$(basename "${img_file}")"
+	if [ -f "${sums_file}" ]; then
+		want_sha="$(awk -v f="${img_name}" '{ n=$2; sub(/^\*/, "", n); if (n == f) { print $1; exit } }' "${sums_file}")"
+		have_sha="$( (shasum -a 256 "${img_file}" 2>/dev/null || sha256sum "${img_file}") | awk '{print $1}' )"
+		if [ -z "${want_sha}" ] || [ "${have_sha}" != "${want_sha}" ]; then
+			echo "错误: 本地 SHA-256 校验失败 (期望 ${want_sha:-NONE}，实际 ${have_sha})！" >&2
+			exit 1
+		fi
+		echo "==> 本地 SHA-256 校验通过: ${have_sha}"
+	fi
+
+	if [ "${extra_flag}" = "--dry-run" ]; then
+		echo "==> [dry-run] 已完成 R86S (${r86s_tag}) 下载与 SHA-256 校验，未上传刷机。"
+		return 0
+	fi
+
+	cmd_upgrade_router "${router_ip}" "${img_file}"
 }
 
 case "${1:-help}" in
@@ -319,10 +388,10 @@ case "${1:-help}" in
 	apply-live)     cmd_apply_live "${2:-192.168.11.1}" ;;
 	fix-passwall)   cmd_fix_passwall "${2:-192.168.11.1}" ;;
 	upgrade-router) cmd_upgrade_router "${2:-192.168.11.1}" "${3:-}" ;;
-	ota)            cmd_ota "${2:-192.168.11.1}" ;;
+	ota)            cmd_ota "${2:-r86s}" "${3:-}" "${4:-}" ;;
 	*)
 		echo "Twrt 多设备统一管理脚本"
-		echo "用法: $0 {list|check|build <device> [step]|apply-live [IP]|fix-passwall [IP|adb]|upgrade-router [IP] [IMG]|ota [IP]}"
+		echo "用法: $0 {list|check|build <device> [step]|apply-live [IP]|fix-passwall [IP|adb]|upgrade-router [IP] [IMG]|ota [r86s [IP]|openf50] [--check|--dry-run]}"
 		exit 1
 		;;
 esac

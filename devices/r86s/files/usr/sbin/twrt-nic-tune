@@ -96,6 +96,9 @@ pin_irqs() {
 }
 
 tune_cpu_epp() {
+	for f in /sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_governor; do
+		[ -w "$f" ] && echo powersave > "$f" 2>/dev/null || true
+	done
 	for f in /sys/devices/system/cpu/cpu[0-9]*/cpufreq/energy_performance_preference; do
 		[ -w "$f" ] && echo balance_power > "$f" 2>/dev/null || true
 	done
