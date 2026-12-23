@@ -7,4 +7,4 @@
 #=================================================
 set -e
 
-echo "==> [cudy-tr3600] 硬件平台: MediaTek MT7987B + MT7990 Wi-Fi 7 (LAN=${LAN_IP:-10.10.8.1})"
+echo "==> [cudy-tr3600] 硬件平台: MediaTek MT7987B + MT7990 Wi-Fi 7 (LAN=${LAN_IP:-192.168.76.1})"

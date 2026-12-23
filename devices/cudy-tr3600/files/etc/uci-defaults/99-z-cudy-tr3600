@@ -4,8 +4,15 @@
 # 说明: 文件名以 99-z 开头，确保在公共 99-twrt-security 之后执行，完成 MT7987/MT7990 专属覆盖
 #====================================================================
 
-# 1. 主机名标识为 Twrt-BE3600（与 R86S 区分），LAN IP 保持 10.10.8.1/24（不与 R86S 192.168.11.1 冲突）
+# 1. 主机名标识为 Twrt-BE3600（与 R86S 区分），默认 LAN IP 统一为 192.168.76.1/24（顺接 OpenF50 77/78/79 网段，与 R86S 192.168.11.1 零冲突）
 uci -q set system.@system[0].hostname='Twrt-BE3600'
+cur_lan_ip="$(uci -q get network.lan.ipaddr | awk '{print $1}')"
+case "$cur_lan_ip" in
+	""|192.168.1.1|192.168.1.1/*|192.168.11.1|192.168.11.1/*|192.168.76.1)
+		uci -q delete network.lan.ipaddr
+		uci -q add_list network.lan.ipaddr='192.168.76.1/24'
+		;;
+esac
 
 # 2. 开启 MediaTek Filogic PPE 硬件流卸载（MT7987 原生支持，无线+2.5G 转发零 CPU 压力）
 if [ -f /etc/config/firewall ]; then

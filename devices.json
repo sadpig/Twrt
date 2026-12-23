@@ -29,7 +29,7 @@
       "pkg_manager": "apk",
       "engine": "openwrt-source",
       "path": "devices/cudy-tr3600",
-      "default_ip": "10.10.8.1",
+      "default_ip": "192.168.76.1",
       "target_kconfig": "CONFIG_TARGET_mediatek_filogic_DEVICE_cudy_tr3600-v1=y",
       "release_prefix": "cudy-tr3600-v",
       "asset_pattern": "*-cudy_tr3600-v1-squashfs-sysupgrade.bin",

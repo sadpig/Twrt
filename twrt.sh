@@ -102,7 +102,7 @@ PY
 
 cmd_status() {
 	local r86s_ip="${1:-192.168.11.1}"
-	local cudy_ip="${2:-10.10.8.1}"
+	local cudy_ip="${2:-192.168.76.1}"
 
 	echo "===================================================================="
 	echo " Twrt 全设备在线健康巡检"
@@ -216,7 +216,7 @@ cmd_apply_live() {
 			;;
 		cudy-tr3600)
 			dev_id="cudy-tr3600"
-			router_ip="${2:-10.10.8.1}"
+			router_ip="${2:-192.168.76.1}"
 			;;
 		*)
 			dev_id="r86s"
@@ -345,7 +345,7 @@ cmd_update_rules() {
 
 	if [ "${target}" = "all" ]; then
 		ping -c 1 -W 1000 192.168.11.1 >/dev/null 2>&1 && { cmd_update_rules 192.168.11.1 || true; echo ""; }
-		ping -c 1 -W 1000 10.10.8.1 >/dev/null 2>&1 && { cmd_update_rules 10.10.8.1 || true; echo ""; }
+		ping -c 1 -W 1000 192.168.76.1 >/dev/null 2>&1 && { cmd_update_rules 192.168.76.1 || true; echo ""; }
 		cmd_update_rules adb || true
 		return 0
 	fi
@@ -380,7 +380,7 @@ cmd_upgrade_pkgs() {
 
 	if [ "${target}" = "all" ]; then
 		ping -c 1 -W 1000 192.168.11.1 >/dev/null 2>&1 && { cmd_upgrade_pkgs 192.168.11.1 "${extra_flag}" || true; echo ""; }
-		ping -c 1 -W 1000 10.10.8.1 >/dev/null 2>&1 && { cmd_upgrade_pkgs 10.10.8.1 "${extra_flag}" || true; echo ""; }
+		ping -c 1 -W 1000 192.168.76.1 >/dev/null 2>&1 && { cmd_upgrade_pkgs 192.168.76.1 "${extra_flag}" || true; echo ""; }
 		cmd_upgrade_pkgs adb "${extra_flag}" || true
 		return 0
 	fi
@@ -489,11 +489,11 @@ cmd_ota() {
 			echo "    跳过: ${router_ip:-192.168.11.1} 当前不可达。"
 		fi
 		echo ""
-		echo ">>> [3/3] Cudy BE3600 / TR3600 v1 (10.10.8.1)"
-		if ping -c 1 -W 1000 "10.10.8.1" >/dev/null 2>&1; then
-			cmd_ota cudy-tr3600 "10.10.8.1" "${extra_flags[@]}" || true
+		echo ">>> [3/3] Cudy BE3600 / TR3600 v1 (192.168.76.1)"
+		if ping -c 1 -W 1000 "192.168.76.1" >/dev/null 2>&1; then
+			cmd_ota cudy-tr3600 "192.168.76.1" "${extra_flags[@]}" || true
 		else
-			echo "    跳过: 10.10.8.1 当前不可达（不在当前网段）。"
+			echo "    跳过: 192.168.76.1 当前不可达（不在当前网段）。"
 		fi
 		return 0
 	fi

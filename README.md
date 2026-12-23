@@ -22,7 +22,7 @@
 | 设备 ID | 适用硬件 | 架构 | 包管理 | 构建引擎 | 默认管理 IP | 默认凭据 | Release 标签 | 设备文档 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **`r86s`** | R86S 软路由（N5105 · 双 10G `mlx4` · 双 2.5G `igc` · 1G `igb`） | `x86_64` | `apk` | `openwrt-source` | `192.168.11.1/24` | `root` / `root` | `r86s-vYYYY.MM.DD` | [`devices/r86s`](devices/r86s/README.md) |
-| **`cudy-tr3600`** | Cudy BE3600 / TR3600 v1 Wi-Fi 7（MT7987B · MT7990 · 双 2.5G） | `aarch64_cortex-a53` | `apk` | `openwrt-source` | `10.10.8.1/24` | `root` / `root` | `cudy-tr3600-vYYYY.MM.DD` | [`devices/cudy-tr3600`](devices/cudy-tr3600/README.md) |
+| **`cudy-tr3600`** | Cudy BE3600 / TR3600 v1 Wi-Fi 7（MT7987B · MT7990 · 双 2.5G） | `aarch64_cortex-a53` | `apk` | `openwrt-source` | `192.168.76.1/24` | `root` / `root` | `cudy-tr3600-vYYYY.MM.DD` | [`devices/cudy-tr3600`](devices/cudy-tr3600/README.md) |
 | **`openf50`** | ZTE F50 / MU300 / U30 Air / V50（Unisoc UMS9620 · 5.4/6.18/7.2 内核） | `aarch64` | `apk` | `openf50-rootfs` | `192.168.77.1` / `78.1` / `79.1` | `root` / `root` | `openf50-vYYYY.MM.DD` (`Latest`) | [`devices/openf50`](devices/openf50/README.md) |
 
 ---
@@ -102,7 +102,7 @@ Twrt/
 ```bash
 # 1. 查看已注册设备与全部在线设备实时健康状态
 ./twrt.sh list
-./twrt.sh status                                     # 同步巡检 R86S (192.168.11.1) + Cudy BE3600 (10.10.8.1) + OpenF50 (ADB)
+./twrt.sh status                                     # 同步巡检 R86S (192.168.11.1) + Cudy BE3600 (192.168.76.1) + OpenF50 (ADB)
 
 # 2. 上游动态追踪与全仓库 5 道门禁校验
 ./twrt.sh sync-upstream                              # 全栈上游版本与 PassWall 上游缺陷检测
@@ -118,7 +118,7 @@ Twrt/
 ./twrt.sh apply-live 192.168.11.1                    # R86S 在线同步加固、网卡调优与共享工具层
 ./twrt.sh ota all --check                            # 检查所有在线设备云端最新 Release
 ./twrt.sh ota r86s 192.168.11.1 --backup             # 导出配置至 backups/ 并 OTA 升级 R86S
-./twrt.sh ota cudy-tr3600 10.10.8.1 --backup         # 导出配置至 backups/ 并 OTA 升级 Cudy BE3600
+./twrt.sh ota cudy-tr3600 192.168.76.1 --backup         # 导出配置至 backups/ 并 OTA 升级 Cudy BE3600
 ./twrt.sh ota openf50                                # 触发在线 OpenF50 执行 openf50-update apply --yes
 
 # 5. 本地编译指定设备（Linux 环境，按 devices.json 引擎自动路由）
