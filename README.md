@@ -35,7 +35,7 @@ Twrt/
 │       ├── settings.ini / .config / diy.sh
 │       ├── patches/                 #   公共 OpenWrt 底层补丁
 │       ├── overlay-src/             #   公共源码包补丁（如 netifd 掩码兜底）
-│       └── files/                   #   通用注入文件（banner、99-twrt-security、twrt-upgrade）
+│       └── files/                   #   通用注入文件（banner、99-twrt-security、twrt-upgrade、twrt-pkg-upgrade、PassWall 官方公钥）
 │
 ├── devices/                         # ★ 所有设备统一目录（对称结构，按目录隔离硬件差异）
 │   ├── r86s/                        #   设备 1：R86S (x86_64 驱动、-O2 优化、5 网口补丁、twrt-nic-tune)
@@ -90,9 +90,12 @@ Twrt/
 # 3. 本地一键校验（devices.json + 全脚本语法 + OpenF50 核心单测）
 ./twrt.sh check
 
-# 4. 一键在线修复任意设备上的 PassWall（保留节点与订阅，同步国内直连基线）
+# 4. 在线修复 PassWall、批量刷新外企直连规则、跟随官方原版升级 APK 软件包
 ./twrt.sh fix-passwall 192.168.11.1              # R86S (SSH)
 ./twrt.sh fix-passwall adb                       # ZTE F50 / U30 Air / V50 (USB ADB)
+./twrt.sh update-rules all                       # 立即批量刷新所有在线设备的国内与外企直连规则库
+./twrt.sh upgrade-pkgs all --check               # 检查双端哪些官方 APK 包 / PassWall / Vantage 可跟随原版升级
+./twrt.sh upgrade-pkgs all                       # 一键安全升级所有用户态应用至官方原版最新（跳过内核保护包）
 
 # 5. 全设备统一 OTA 升级与在线同步（内置 SHA-256 强校验、--dry-run 预演与 --backup 本地备份）
 ./twrt.sh apply-live 192.168.11.1                # R86S 在线同步加固、网卡调优与共享 PassWall 层
@@ -105,8 +108,9 @@ Twrt/
 ```
 
 > 设备端直接升级命令：
-> - **R86S**：`twrt-upgrade --check` / `twrt-upgrade`（免 GitHub API 限流，自动筛选 `combined-efi.img.gz`）
-> - **ZTE F50 / U30 Air / V50**：`openf50-update`（自动拉取 `sadpig/Twrt` 最新 `v*` Release 并保留全部配置）
+> - **R86S**：`twrt-upgrade --check` / `twrt-upgrade`（整包固件 OTA，免 GitHub API 限流，自动筛选 `combined-efi.img.gz`）
+> - **ZTE F50 / U30 Air / V50**：`openf50-update`（整包固件 OTA，自动拉取 `sadpig/Twrt` 最新 `v*` Release 并保留全部配置）
+> - **双端软件包在线追平官方原版**：`twrt-pkg-upgrade --check` / `twrt-pkg-upgrade`（自动从官方 OpenWrt 25.12 & PassWall APK 源 + 官方 GitHub Release 升级用户态应用，跳过内核保护包并自动运行 `twrt-passwall-fix`）
 
 ---
 

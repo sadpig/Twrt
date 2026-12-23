@@ -91,16 +91,29 @@ if [ "${INCLUDE_PASSWALL}" = "1" ]; then
 	HAVE_PW_SHA="$( (sha256sum "${PW_PEM}" 2>/dev/null || shasum -a 256 "${PW_PEM}") | awk '{print $1}' )"
 	[ "${HAVE_PW_SHA}" = "${PW_PEM_SHA}" ] || { echo "错误: PassWall APK 公钥指纹不匹配！" >&2; exit 1; }
 	cp -f "${PW_PEM}" "${IB_DIR}/keys/openwrt-passwall-build.pem"
+	PW_SERIES="${OWRT_VER%.*}"
 	if ! grep -q "openwrt-passwall-build" "${REPOS_FILE}" 2>/dev/null; then
 		{
-			echo "https://master.dl.sourceforge.net/project/openwrt-passwall-build/snapshots/packages/${PKG_ARCH}/passwall_luci/packages.adb"
-			echo "https://master.dl.sourceforge.net/project/openwrt-passwall-build/snapshots/packages/${PKG_ARCH}/passwall_packages/packages.adb"
+			echo "https://master.dl.sourceforge.net/project/openwrt-passwall-build/releases/packages-${PW_SERIES}/${PKG_ARCH}/passwall_luci/packages.adb"
+			echo "https://master.dl.sourceforge.net/project/openwrt-passwall-build/releases/packages-${PW_SERIES}/${PKG_ARCH}/passwall_packages/packages.adb"
 		} >> "${REPOS_FILE}"
+	fi
+	# 追平官方 Openwrt-Passwall GitHub 最新 Release (25.12+ APK)，避免 SourceForge 镜像滞后
+	PW_TAG="$(curl -fsSI "https://github.com/Openwrt-Passwall/openwrt-passwall/releases/latest" 2>/dev/null | tr -d '\r' | sed -n 's|^[Ll]ocation:.*/tag/\([^[:space:]]*\).*|\1|p' | head -n 1 || true)"
+	if [ -n "${PW_TAG}" ]; then
+		PW_HTML="$(curl -fsSL "https://github.com/Openwrt-Passwall/openwrt-passwall/releases/expanded_assets/${PW_TAG}" 2>/dev/null || true)"
+		for pat in "25\.12(\+|%2B)_luci-app-passwall-[^\"]+\.apk" "25\.12(\+|%2B)_luci-i18n-passwall-zh-cn-[^\"]+\.apk"; do
+			rel_path="$(printf '%s' "${PW_HTML}" | grep -oE "/Openwrt-Passwall/openwrt-passwall/releases/download/${PW_TAG}/${pat}" | head -n 1 || true)"
+			if [ -n "${rel_path}" ]; then
+				fname="$(basename "${rel_path}" | sed 's/^25\.12[^_]*_//')"
+				curl -fsSL "https://github.com${rel_path}" -o "${IB_DIR}/packages/${fname}" || true
+			fi
+		done
 	fi
 fi
 
 if [ "${INCLUDE_VANTAGE}" = "1" ]; then
-	VTAG="$(curl -fsSL "https://api.github.com/repos/anothaDev/luci-theme-vantage/releases/latest" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+	VTAG="$(curl -fsSI "https://github.com/anothaDev/luci-theme-vantage/releases/latest" 2>/dev/null | tr -d '\r' | sed -n 's|^[Ll]ocation:.*/tag/\([^[:space:]]*\).*|\1|p' | head -n 1 || true)"
 	if [ -n "${VTAG}" ]; then
 		VBASE="https://github.com/anothaDev/luci-theme-vantage/releases/download/${VTAG}"
 		curl -fsSL "${VBASE}/SHA256SUMS" -o "${WORK_DIR}/vantage.sha256sums"

@@ -117,7 +117,7 @@ if [ -f /etc/config/luci ]; then
 	uci -q set luci.diag.route='223.5.5.5'
 fi
 
-# 12. 兼容清理历史 opkg 设备的推广包配置并锁定旧核心包（纯官方 apk 固件自动跳过）
+# 12. 兼容清理历史 opkg 设备的推广包配置；纯官方 apk 固件则自动接入官方 PassWall 25.12 稳定软件源
 if command -v opkg >/dev/null 2>&1; then
 	if [ -f /etc/config/opkg ]; then
 		for pkg in base-files my-default-settings luci-mod-dashboard app-meta-fastnet fastnet luci-app-fastnet luci-i18n-fastnet-zh-cn linkease-app-entry luci-lib-linkeaseauth luci-app-kulicloud haproxy quickstart luci-app-quickstart luci-app-istorex luci-app-store aria2-openssl ruby libruby3.4 ruby-bigdecimal ruby-date ruby-digest ruby-enc ruby-io-nonblock ruby-io-wait ruby-ipaddr ruby-openssl ruby-pstore ruby-psych ruby-socket ruby-stringio ruby-yaml; do
@@ -127,6 +127,16 @@ if command -v opkg >/dev/null 2>&1; then
 		done
 	fi
 	opkg flag hold base-files my-default-settings firewall4 2>/dev/null || true
+elif command -v apk >/dev/null 2>&1; then
+	mkdir -p /etc/apk/repositories.d
+	_pw_series="$(. /etc/openwrt_release 2>/dev/null; printf '%s' "${DISTRIB_RELEASE:-25.12}" | sed -n 's/^\([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')"
+	_pw_arch="$(. /etc/openwrt_release 2>/dev/null; printf '%s' "${DISTRIB_ARCH:-}")"
+	[ -n "$_pw_series" ] || _pw_series="25.12"
+	[ -n "$_pw_arch" ] || _pw_arch="$(apk --print-arch 2>/dev/null || uname -m)"
+	for _pw_feed in passwall_luci passwall_packages passwall2; do
+		_pw_url="https://master.dl.sourceforge.net/project/openwrt-passwall-build/releases/packages-${_pw_series}/${_pw_arch}/${_pw_feed}/packages.adb"
+		grep -qxF "$_pw_url" /etc/apk/repositories.d/customfeeds.list 2>/dev/null || printf '%s\n' "$_pw_url" >> /etc/apk/repositories.d/customfeeds.list
+	done
 fi
 
 # 13. 若当前设备层提供了硬件网卡调优脚本 (/usr/sbin/twrt-nic-tune)，启用独立服务并立即生效
@@ -169,7 +179,7 @@ rm -f /etc/sysctl.d/98-twrt-r86s.conf 2>/dev/null || true
 if [ -f /etc/sysupgrade.conf ]; then
 	sed -i '/^\/etc\/sysctl\.d\/98-twrt-r86s\.conf$/d' /etc/sysupgrade.conf 2>/dev/null || true
 fi
-for p in /etc/mihomo/ /etc/config/kuli-helper /etc/sysctl.d/98-twrt-network.conf /etc/hotplug.d/net/50-twrt-nic-tuning /etc/init.d/twrt-nic-tune /usr/sbin/twrt-nic-tune /usr/sbin/twrt-passwall-fix /usr/lib/twrt/passwall-defaults.sh /etc/init.d/twrt-passwall-fix; do
+for p in /etc/mihomo/ /etc/config/kuli-helper /etc/sysctl.d/98-twrt-network.conf /etc/hotplug.d/net/50-twrt-nic-tuning /etc/init.d/twrt-nic-tune /usr/sbin/twrt-nic-tune /usr/sbin/twrt-passwall-fix /usr/sbin/twrt-pkg-upgrade /usr/lib/twrt/passwall-defaults.sh /etc/init.d/twrt-passwall-fix /etc/apk/keys/openwrt-passwall-build.pem; do
 	grep -qxF "$p" /etc/sysupgrade.conf 2>/dev/null || echo "$p" >> /etc/sysupgrade.conf
 done
 

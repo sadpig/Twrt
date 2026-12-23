@@ -1,0 +1,245 @@
+#!/bin/sh
+#====================================================================
+# Twrt 官方原版软件包与核心应用在线同步工具 (twrt-pkg-upgrade)
+# 适用设备: R86S (x86_64) / ZTE OpenF50·U30 Air·V50 (aarch64) / ImageBuilder 等所有 OpenWrt 25.12+ APK 设备
+# 功能:
+#   1. 自动校准官方 PassWall 25.12 稳定 APK 软件源与签名公钥
+#   2. 从官方 OpenWrt 25.12 & PassWall APK 源安全升级所有用户态软件包与 LuCI 应用
+#      （自动跳过内核/固件定制核心包 kmod-* / firewall4 / base-files / wifi-scripts，防破坏内核 ABI 与定制补丁）
+#   3. 自动追平官方 GitHub Release 最新版 PassWall (25.12+ APK) 与 Vantage 主题 (SHA-256 强校验)
+#   4. 升级完成后自动运行 twrt-passwall-fix 自愈守卫并清理 LuCI 缓存
+# 用法:
+#   twrt-pkg-upgrade          # 执行在线同步升级
+#   twrt-pkg-upgrade --check  # 仅检查可升级项（只读，不修改系统）
+#====================================================================
+set -eu
+
+CHECK_ONLY=0
+case "${1:-}" in
+	--check|-c) CHECK_ONLY=1 ;;
+	-h|--help)
+		echo "用法: $0 [--check]"
+		exit 0
+		;;
+esac
+
+if ! command -v apk >/dev/null 2>&1; then
+	echo "[twrt-pkg-upgrade] 当前固件仍为旧版 opkg 系统，不支持纯官方 APK 原版同步。" >&2
+	echo "  请先使用 twrt-upgrade 升级到最新纯官方 OpenWrt 25.12 (APK) 固件后再执行本工具。" >&2
+	exit 1
+fi
+
+PW_PEM="/etc/apk/keys/openwrt-passwall-build.pem"
+PW_PEM_SHA="52802b143489214e13b78f96599a147a638205cc22d9dd6d71229504e38ddc00"
+CUSTOM_FEEDS="/etc/apk/repositories.d/customfeeds.list"
+TMP_DIR="/tmp/twrt-pkg-upgrade.$$"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+# 识别当前 OpenWrt 大版本系列与 CPU 架构（如 25.12 与 x86_64 / aarch64_generic）
+DISTRIB_ARCH=""
+DISTRIB_RELEASE=""
+if [ -f /etc/openwrt_release ]; then
+	# shellcheck source=/dev/null
+	. /etc/openwrt_release 2>/dev/null || true
+fi
+SERIES="$(printf '%s' "${DISTRIB_RELEASE:-25.12}" | sed -n 's/^\([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')"
+[ -n "$SERIES" ] || SERIES="25.12"
+ARCH="${DISTRIB_ARCH:-$(apk --print-arch 2>/dev/null || uname -m)}"
+
+fetch_url() {
+	if command -v curl >/dev/null 2>&1; then
+		curl -fsSL --connect-timeout 15 --max-time 60 -o "$2" "$1"
+	else
+		wget -q --timeout=30 -O "$2" "$1"
+	fi
+}
+
+# 免 GitHub API 限流：通过 releases/latest 302 重定向精准获取最新 Tag
+gh_latest_tag() {
+	_repo="$1"
+	if command -v curl >/dev/null 2>&1; then
+		curl -fsSI --connect-timeout 15 --max-time 30 "https://github.com/${_repo}/releases/latest" 2>/dev/null \
+			| tr -d '\r' | sed -n 's|^[Ll]ocation:.*/tag/\([^[:space:]]*\).*|\1|p' | head -n 1
+	else
+		wget -qS --spider --timeout=20 "https://github.com/${_repo}/releases/latest" 2>&1 \
+			| tr -d '\r' | sed -n 's|^[[:space:]]*[Ll]ocation:.*/tag/\([^[:space:]]*\).*|\1|p' | head -n 1
+	fi
+}
+
+ensure_passwall_feed() {
+	mkdir -p /etc/apk/keys /etc/apk/repositories.d "$TMP_DIR"
+	if [ ! -s "$PW_PEM" ]; then
+		if [ "$CHECK_ONLY" = "1" ]; then
+			echo "[提示] 尚未预置 $PW_PEM（执行升级时将自动安装并校对公钥指纹）"
+		else
+			fetch_url "https://master.dl.sourceforge.net/project/openwrt-passwall-build/apk.pub" "$TMP_DIR/pw.pem"
+			got_sha="$(sha256sum "$TMP_DIR/pw.pem" | awk '{print $1}')"
+			if [ "$got_sha" != "$PW_PEM_SHA" ]; then
+				echo "[错误] PassWall 官方公钥 SHA-256 校验失败: $got_sha" >&2
+				exit 1
+			fi
+			mv -f "$TMP_DIR/pw.pem" "$PW_PEM"
+		fi
+	fi
+
+	# 将历史 snapshots/packages 源平滑迁移至对应稳定版 releases/packages-${SERIES} 源
+	if [ -f "$CUSTOM_FEEDS" ] && grep -q "openwrt-passwall-build/snapshots/packages/${ARCH}/" "$CUSTOM_FEEDS" 2>/dev/null; then
+		if [ "$CHECK_ONLY" = "1" ]; then
+			echo "[提示] customfeeds.list 仍指向 passwall snapshots 源，执行升级时将自动切换至官方稳定源 packages-${SERIES}"
+		else
+			sed -i "s|openwrt-passwall-build/snapshots/packages/${ARCH}/|openwrt-passwall-build/releases/packages-${SERIES}/${ARCH}/|g" "$CUSTOM_FEEDS"
+			echo "==> 已将 PassWall 软件源从 snapshots 对齐至官方稳定源 releases/packages-${SERIES}/${ARCH}"
+		fi
+	fi
+
+	for feed in passwall_luci passwall_packages passwall2; do
+		url="https://master.dl.sourceforge.net/project/openwrt-passwall-build/releases/packages-${SERIES}/${ARCH}/${feed}/packages.adb"
+		if ! grep -qxF "$url" "$CUSTOM_FEEDS" 2>/dev/null; then
+			if [ "$CHECK_ONLY" = "0" ]; then
+				printf '%s\n' "$url" >> "$CUSTOM_FEEDS"
+			fi
+		fi
+	done
+}
+
+# 判断是否属于固件/内核级保护包（需随整包固件 OTA 升级，避免单包升级破坏内核 vermagic 或定制补丁）
+is_protected_pkg() {
+	case "$1" in
+		kernel|kmod-*|base-files|firewall4|libnftnl*|nftables*|wifi-scripts|hostapd*|wpad*|uci|libuci*|procd*|busybox|openwrt-keyring)
+			return 0
+			;;
+		*)
+			return 1
+			;;
+	esac
+}
+
+echo "==> [1/4] 校验官方 OpenWrt ${SERIES} (${ARCH}) 与 PassWall 稳定 APK 源..."
+ensure_passwall_feed
+
+echo "==> [2/4] 刷新官方 APK 索引并检查用户态可升级软件包..."
+apk update >/dev/null
+
+SAFE_PKGS=""
+SKIPPED_PKGS=""
+# apk list --upgradable --manifest 每行格式: <pkg_name> <new_version>
+for pkg in $(apk list --upgradable --manifest 2>/dev/null | awk '{print $1}' | sort -u); do
+	if is_protected_pkg "$pkg"; then
+		SKIPPED_PKGS="${SKIPPED_PKGS} ${pkg}"
+	else
+		SAFE_PKGS="${SAFE_PKGS} ${pkg}"
+	fi
+done
+
+PW_CHANGED=0
+ANY_CHANGED=0
+
+if [ -n "$SAFE_PKGS" ]; then
+	echo "    发现可跟随官方源升级的用户态软件包:${SAFE_PKGS}"
+	if [ "$CHECK_ONLY" = "0" ]; then
+		# shellcheck disable=SC2086
+		apk upgrade $SAFE_PKGS
+		ANY_CHANGED=1
+		for p in $SAFE_PKGS; do
+			case "$p" in
+				luci-app-passwall|xray-core|sing-box|hysteria|chinadns-ng|geoview) PW_CHANGED=1 ;;
+			esac
+		done
+	fi
+else
+	echo "    所有官方 APK 源用户态软件包均已是最新。"
+fi
+if [ -n "$SKIPPED_PKGS" ]; then
+	echo "    已跳过内核/固件保护包（随整包 OTA 升级）:${SKIPPED_PKGS}"
+fi
+
+echo "==> [3/4] 检查官方 GitHub Release 最新版 PassWall 与 Vantage..."
+mkdir -p "$TMP_DIR"
+
+# 3a. 官方 Openwrt-Passwall GitHub Release (25.12+ APK，免 API 限流，解决 SourceForge 镜像滞后)
+CUR_PW="$(apk list --installed --manifest luci-app-passwall 2>/dev/null | awk 'NR==1{print $2}')"
+if [ -n "$CUR_PW" ]; then
+	PW_TAG="$(gh_latest_tag "Openwrt-Passwall/openwrt-passwall" || true)"
+	if [ -n "$PW_TAG" ] && fetch_url "https://github.com/Openwrt-Passwall/openwrt-passwall/releases/expanded_assets/${PW_TAG}" "$TMP_DIR/pw_assets.html" 2>/dev/null; then
+		PW_APP_PATH="$(grep -oE "/Openwrt-Passwall/openwrt-passwall/releases/download/${PW_TAG}/25\.12(\+|%2B)_luci-app-passwall-[^\"]+\.apk" "$TMP_DIR/pw_assets.html" | head -n 1 || true)"
+		PW_ZH_PATH="$(grep -oE "/Openwrt-Passwall/openwrt-passwall/releases/download/${PW_TAG}/25\.12(\+|%2B)_luci-i18n-passwall-zh-cn-[^\"]+\.apk" "$TMP_DIR/pw_assets.html" | head -n 1 || true)"
+		NEW_PW_VER="$(printf '%s' "$PW_APP_PATH" | sed -n 's|.*_luci-app-passwall-\(.*\)\.apk$|\1|p')"
+		if [ -n "$NEW_PW_VER" ] && [ "$(apk version -t "$CUR_PW" "$NEW_PW_VER" 2>/dev/null || echo '=')" = "<" ]; then
+			echo "    PassWall 可跟随官方原版升级: ${CUR_PW} -> ${NEW_PW_VER} (GitHub ${PW_TAG})"
+			if [ "$CHECK_ONLY" = "0" ]; then
+				fetch_url "https://github.com${PW_APP_PATH}" "$TMP_DIR/luci-app-passwall.apk"
+				ADD_FILES="$TMP_DIR/luci-app-passwall.apk"
+				if [ -n "$PW_ZH_PATH" ] && apk info -e luci-i18n-passwall-zh-cn >/dev/null 2>&1; then
+					fetch_url "https://github.com${PW_ZH_PATH}" "$TMP_DIR/luci-i18n-passwall-zh-cn.apk"
+					ADD_FILES="${ADD_FILES} $TMP_DIR/luci-i18n-passwall-zh-cn.apk"
+				fi
+				# shellcheck disable=SC2086
+				apk add --allow-untrusted $ADD_FILES
+				PW_CHANGED=1
+				ANY_CHANGED=1
+			fi
+		else
+			echo "    PassWall 已是官方原版最新: ${CUR_PW}"
+		fi
+	fi
+fi
+
+# 3b. 官方 Vantage 主题 GitHub Release (免 API 限流，严格校验官方 SHA256SUMS)
+CUR_VT="$(apk list --installed --manifest luci-theme-vantage 2>/dev/null | awk 'NR==1{print $2}')"
+if [ -n "$CUR_VT" ]; then
+	VT_TAG="$(gh_latest_tag "anothaDev/luci-theme-vantage" || true)"
+	VT_VER="${VT_TAG#v}-r1"
+	if [ -n "$VT_TAG" ] && [ "$(apk version -t "$CUR_VT" "$VT_VER" 2>/dev/null || echo '=')" = "<" ]; then
+		echo "    Vantage 主题可跟随官方原版升级: ${CUR_VT} -> ${VT_VER} (GitHub ${VT_TAG})"
+		if [ "$CHECK_ONLY" = "0" ]; then
+			VT_BASE="https://github.com/anothaDev/luci-theme-vantage/releases/download/${VT_TAG}"
+			fetch_url "${VT_BASE}/SHA256SUMS" "$TMP_DIR/VT_SHA256SUMS"
+			VT_ADD=""
+			for pkg in luci-theme-vantage luci-app-vantage luci-i18n-vantage-zh-cn luci-app-vantage-traffic; do
+				apk info -e "$pkg" >/dev/null 2>&1 || continue
+				vf="${pkg}-${VT_VER}.apk"
+				want="$(awk -v f="$vf" '$2 == f || $2 == "*" f {print $1; exit}' "$TMP_DIR/VT_SHA256SUMS")"
+				[ -n "$want" ] || continue
+				fetch_url "${VT_BASE}/${vf}" "$TMP_DIR/${vf}"
+				have="$(sha256sum "$TMP_DIR/${vf}" | awk '{print $1}')"
+				if [ "$have" != "$want" ]; then
+					echo "[错误] Vantage ${vf} SHA-256 校验失败！" >&2
+					exit 1
+				fi
+				VT_ADD="${VT_ADD} $TMP_DIR/${vf}"
+			done
+			if [ -n "$VT_ADD" ]; then
+				# shellcheck disable=SC2086
+				apk add --allow-untrusted $VT_ADD
+				ANY_CHANGED=1
+			fi
+		fi
+	else
+		echo "    Vantage 主题已是官方原版最新: ${CUR_VT}"
+	fi
+fi
+
+echo "==> [4/4] 升级后自愈校验与缓存清理..."
+if [ "$CHECK_ONLY" = "1" ]; then
+	echo "    (--check 只读检查完成，未对系统做任何改动)"
+	exit 0
+fi
+
+if [ "$PW_CHANGED" = "1" ]; then
+	if [ -x /usr/sbin/twrt-passwall-fix ]; then
+		/usr/sbin/twrt-passwall-fix || true
+	fi
+	if [ -x /usr/lib/twrt/passwall-defaults.sh ]; then
+		/usr/lib/twrt/passwall-defaults.sh || true
+	fi
+	if [ -x /etc/init.d/passwall ]; then
+		/etc/init.d/passwall restart >/dev/null 2>&1 || true
+	fi
+fi
+
+if [ "$ANY_CHANGED" = "1" ]; then
+	rm -rf /tmp/luci-indexcache /tmp/luci-modulecache 2>/dev/null || true
+	echo "==> 官方原版软件包同步升级完成！"
+else
+	echo "==> 系统所有核心应用均已是官方原版最新，无需变更。"
+fi

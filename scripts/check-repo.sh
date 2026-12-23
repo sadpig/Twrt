@@ -56,6 +56,7 @@ sh -n \
 	shared/passwall/passwall-defaults.sh \
 	shared/openwrt-common/files/etc/uci-defaults/99-twrt-security \
 	shared/openwrt-common/files/usr/sbin/twrt-upgrade \
+	shared/openwrt-common/files/usr/sbin/twrt-pkg-upgrade \
 	devices/r86s/files/usr/sbin/twrt-nic-tune \
 	devices/r86s/files/etc/init.d/twrt-nic-tune \
 	devices/r86s/files/etc/hotplug.d/net/50-twrt-nic-tuning \

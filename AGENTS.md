@@ -8,7 +8,7 @@
 ## 目录与模块说明
 
 - `devices.json`：全设备注册表（驱动 `./twrt.sh`、`scripts/check-repo.sh` 与 `.github/workflows/release-all.yml` 动态矩阵）。
-- `twrt.sh` / `build.sh`：统一管理入口（`list` / `status` / `sync-upstream` / `bump-upstream` / `promote` / `check` / `build <device> [step]` / `apply-live` / `fix-passwall [IP|adb]` / `update-rules [all|IP|adb]` / `upgrade-router` / `ota [all|r86s|openf50]`）；`build.sh` 为向后兼容薄包装。
+- `twrt.sh` / `build.sh`：统一管理入口（`list` / `status` / `sync-upstream` / `bump-upstream` / `promote` / `check` / `build <device> [step]` / `apply-live` / `fix-passwall [IP|adb]` / `update-rules [all|IP|adb]` / `upgrade-pkgs [all|IP|adb] [--check]` / `upgrade-router` / `ota [all|r86s|openf50]`）；`build.sh` 为向后兼容薄包装。
 - `scripts/`：
   - `scripts/build-openwrt-source.sh`：标准 OpenWrt 源码编译通用引擎（组合 `shared/openwrt-common/` + `shared/passwall/` + `devices/<id>/`）。
   - `scripts/build-openwrt-imagebuilder.sh`：官方 OpenWrt 25.12 APK ImageBuilder 3 分钟极速构建引擎。

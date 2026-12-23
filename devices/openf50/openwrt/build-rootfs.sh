@@ -111,12 +111,32 @@ if [ "$SYSTEM" = openwrt-luci ]; then
         [ -s "$SHARED_PW/twrt-passwall-fix" ] && [ -s "$SHARED_PW/twrt-passwall-fix.init" ] && [ -s "$SHARED_PW/passwall-defaults.sh" ] || {
             echo "shared PassWall fix files missing in $SHARED_PW" >&2; exit 1;
         }
+        # Fetch official Openwrt-Passwall GitHub latest 25.12+ APK (ahead of SourceForge mirror lag)
+        PW_GH_DIR=""
+        if [ "${OPENF50_PASSWALL_GH_LATEST:-1}" != 0 ]; then
+            PW_GH_TAG=$(curl -fsSI "https://github.com/Openwrt-Passwall/openwrt-passwall/releases/latest" 2>/dev/null \
+                | tr -d '\r' | sed -n 's|^[Ll]ocation:.*/tag/\([^[:space:]]*\).*|\1|p' | head -n1 || true)
+            if [ -n "$PW_GH_TAG" ]; then
+                PW_GH_HTML=$(curl -fsSL "https://github.com/Openwrt-Passwall/openwrt-passwall/releases/expanded_assets/$PW_GH_TAG" 2>/dev/null || true)
+                PW_GH_DIR=$TOP/work/passwall-gh-$PW_GH_TAG; mkdir -p "$PW_GH_DIR"
+                for pat in "25\.12(\+|%2B)_luci-app-passwall-[^\"]+\.apk" "25\.12(\+|%2B)_luci-i18n-passwall-zh-cn-[^\"]+\.apk"; do
+                    rel_path=$(printf '%s' "$PW_GH_HTML" | grep -oE "/Openwrt-Passwall/openwrt-passwall/releases/download/$PW_GH_TAG/$pat" | head -n1 || true)
+                    if [ -n "$rel_path" ]; then
+                        fname=$(basename "$rel_path" | sed 's/^25\.12[^_]*_//')
+                        [ -s "$PW_GH_DIR/$fname" ] || curl -fsSL -o "$PW_GH_DIR/$fname.part" "https://github.com$rel_path" && mv -f "$PW_GH_DIR/$fname.part" "$PW_GH_DIR/$fname" 2>/dev/null || true
+                    fi
+                done
+            fi
+        fi
     fi
+    TW_PKG_UPGRADE=${OPENF50_TWRT_PKG_UPGRADE:-$TOP/../../shared/openwrt-common/files/usr/sbin/twrt-pkg-upgrade}
     # Vantage theme, bundled by default (OPENF50_VANTAGE=0 keeps Aurora alone): the newest GitHub
     # release unless OPENF50_VANTAGE_TAG pins one; files checked against that release's SHA256SUMS.
     VANTAGE=${OPENF50_VANTAGE:-1}
     VTAG=${OPENF50_VANTAGE_TAG:-}
     if [ "$VANTAGE" != 0 ]; then
+        [ -n "$VTAG" ] || VTAG=$(curl -fsSI "https://github.com/anothaDev/luci-theme-vantage/releases/latest" 2>/dev/null \
+            | tr -d '\r' | sed -n 's|^[Ll]ocation:.*/tag/\([^[:space:]]*\).*|\1|p' | head -n1 || true)
         [ -n "$VTAG" ] || VTAG=$(curl -fsSL "https://api.github.com/repos/anothaDev/luci-theme-vantage/releases/latest" \
             | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)
         [ -n "$VTAG" ] || { echo "cannot find the newest luci-theme-vantage release" >&2; exit 1; }
@@ -158,6 +178,8 @@ if [ "$SYSTEM" = openwrt-luci ]; then
         -v "$TOP/openwrt/luci-overlay:/in/luci-overlay:ro" -v "$CAT:/in/catalogs:ro"
     [ "$ISTORE" = 0 ] || set -- "$@" -v "$ISTORE_PEM:/in/istore-apk.pem:ro"
     [ "$PASSWALL" = 0 ] || set -- "$@" -v "$PW_PEM:/in/openwrt-passwall-build.pem:ro" -v "$SHARED_PW:/in/shared-passwall:ro"
+    [ "$PASSWALL" = 0 ] || [ -z "${PW_GH_DIR:-}" ] || [ ! -d "$PW_GH_DIR" ] || set -- "$@" -v "$PW_GH_DIR:/in/passwall-gh:ro"
+    [ ! -s "${TW_PKG_UPGRADE:-}" ] || set -- "$@" -v "$TW_PKG_UPGRADE:/in/twrt-pkg-upgrade:ro"
     [ "$VANTAGE" = 0 ] || set -- "$@" -v "$VDIR:/in/vantage:ro"
     [ "$KULI_HELPER" = 0 ] || set -- "$@" -v "$KULI_HELPER_APK:/in/luci-app-kuli-helper.apk:ro"
 fi
@@ -213,7 +235,7 @@ docker run --rm --platform linux/arm64 \
   $(opt firmware firmware) $(opt android-subset android-subset) $(opt android-gpu-subset android-gpu-subset) \
   $(opt tools/logdw/logdw logdw) $(opt tools/bt-init/openf50-bt-init bt-init) $(opt tools/keys/openf50-keys keys) $(opt tools/adbd/adbd adbd) $(opt tools/gpu/cltest cltest) \
   $(opt busybox busybox) $(opt upstream/out/modules mainline-modules) -v "$TOP/openwrt":/out -v "$REGDB":/in/regdb:ro "$@" \
-  -e KREL=$KREL -e OUT="$(basename "$OUT")" -e OPENF50_VERSION="${OPENF50_VERSION:-dev}" openf50-$FLAVOUR-base:$VER /bin/sh -eu -c '
+  -e KREL=$KREL -e OWRT_SERIES="${VER%.*}" -e OUT="$(basename "$OUT")" -e OPENF50_VERSION="${OPENF50_VERSION:-dev}" openf50-$FLAVOUR-base:$VER /bin/sh -eu -c '
 mkdir -p /var/lock /var/run /tmp
 # The packages come from the feed over the network while the image is built, and one connection cut in the middle of
 # one package failed the whole image, and a release with it. update, upgrade and add are tried three times, ten
@@ -276,14 +298,17 @@ fi
 # customfeeds.list for later apk-side updates (they sit behind SourceForge).
 if [ -e /in/openwrt-passwall-build.pem ]; then
     cp /in/openwrt-passwall-build.pem /etc/apk/keys/openwrt-passwall-build.pem
-    printf "%s\n" "https://master.dl.sourceforge.net/project/openwrt-passwall-build/snapshots/packages/aarch64_generic/passwall_luci/packages.adb" \
-        "https://master.dl.sourceforge.net/project/openwrt-passwall-build/snapshots/packages/aarch64_generic/passwall_packages/packages.adb" \
-        "https://master.dl.sourceforge.net/project/openwrt-passwall-build/snapshots/packages/aarch64_generic/passwall2/packages.adb" \
+    printf "%s\n" "https://master.dl.sourceforge.net/project/openwrt-passwall-build/releases/packages-${OWRT_SERIES}/aarch64_generic/passwall_luci/packages.adb" \
+        "https://master.dl.sourceforge.net/project/openwrt-passwall-build/releases/packages-${OWRT_SERIES}/aarch64_generic/passwall_packages/packages.adb" \
+        "https://master.dl.sourceforge.net/project/openwrt-passwall-build/releases/packages-${OWRT_SERIES}/aarch64_generic/passwall2/packages.adb" \
         >> /etc/apk/repositories.d/customfeeds.list
     retry() { i=1; while true; do "$@" && return 0; i=$((i+1)); [ $i -gt 6 ] && return 1; sleep 10; done; }
     retry apk update >/dev/null
     retry apk add luci-app-passwall luci-i18n-passwall-zh-cn xray-core sing-box geoview hysteria \
         ipt2socks naiveproxy v2ray-plugin xray-plugin simple-obfs-client >/dev/null
+    if [ -d /in/passwall-gh ] && ls /in/passwall-gh/*.apk >/dev/null 2>&1; then
+        apk add --allow-untrusted /in/passwall-gh/*.apk >/dev/null
+    fi
     [ -s /usr/lib/lua/luci/controller/passwall.lua ] && [ -s /usr/share/passwall/app.sh ] || { echo "PassWall install failed" >&2; exit 1; }
 fi
 # Vantage: install and make it the default theme (Aurora stays as an option)
@@ -469,6 +494,11 @@ if [ -d /in/luci-plugin ]; then
         n=$(sed -n "s/^START=//p" $R/etc/init.d/twrt-passwall-fix)
         ln -sf ../init.d/twrt-passwall-fix $R/etc/rc.d/S${n}twrt-passwall-fix
         sh /in/shared-passwall/twrt-passwall-fix "$R"
+    fi
+    if [ -s /in/twrt-pkg-upgrade ]; then
+        mkdir -p $R/usr/sbin
+        cp /in/twrt-pkg-upgrade $R/usr/sbin/twrt-pkg-upgrade
+        chmod 0755 $R/usr/sbin/twrt-pkg-upgrade
     fi
     # System > Terminal: apk enabled ttyd itself
     [ -e $R/etc/rc.d/S99ttyd ] || { echo "ttyd is not enabled" >&2; exit 1; }

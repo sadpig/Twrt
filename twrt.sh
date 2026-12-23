@@ -14,6 +14,7 @@
 #   ./twrt.sh apply-live [IP]                              # 将 Twrt 加固、R86S 网卡调优与共享 PassWall 同步到在线 R86S
 #   ./twrt.sh fix-passwall [IP|adb]                        # 推送共享 PassWall 自愈修复与国内直连基线到任意在线设备
 #   ./twrt.sh update-rules [all|IP|adb]                    # 立即触发在线设备批量拉取最新国内与外企直连规则库 (chnlist/chnroute)
+#   ./twrt.sh upgrade-pkgs [all|IP|adb] [--check]          # 在线跟随官方原版升级所有用户态 APK 软件包、PassWall 与 Vantage 主题
 #   ./twrt.sh upgrade-router [IP] [IMG]                    # 将本地 UEFI 镜像上传并保留配置刷入 R86S
 #   ./twrt.sh ota [all|r86s [IP]|openf50] [--check|--dry-run|--backup] # 全设备统一 OTA 升级（含 SHA-256 校验与本地配置备份）
 #====================================================================
@@ -547,6 +548,57 @@ cmd_update_rules() {
 	echo "==> [R86S] 规则库更新与热重载完成！"
 }
 
+cmd_upgrade_pkgs() {
+	local target="${1:-all}"
+	local extra_flag="${2:-}"
+	local router_pass="${ROUTER_PASS:-root}"
+	local pkg_script="${ROOT_DIR}/shared/openwrt-common/files/usr/sbin/twrt-pkg-upgrade"
+
+	case "${target}" in
+		--check|-c)
+			extra_flag="--check"
+			target="all"
+			;;
+	esac
+
+	if [ "${target}" = "all" ]; then
+		cmd_upgrade_pkgs 192.168.11.1 "${extra_flag}" || true
+		echo ""
+		cmd_upgrade_pkgs adb "${extra_flag}" || true
+		return 0
+	fi
+
+	if [ "${target}" = "adb" ]; then
+		if ! (command -v adb >/dev/null 2>&1 && adb devices 2>/dev/null | awk 'NR>1 && $2=="device"{found=1} END{exit !found}'); then
+			echo "==> [OpenF50] 跳过官方软件包升级: 未检测到 ADB 设备。"
+			return 0
+		fi
+		echo "==> [OpenF50] 正在向 ADB 设备同步 twrt-pkg-upgrade 并跟随官方原版检查/升级软件包..."
+		adb push "${pkg_script}" /usr/sbin/twrt-pkg-upgrade >/dev/null
+		adb shell "chmod +x /usr/sbin/twrt-pkg-upgrade && /usr/sbin/twrt-pkg-upgrade ${extra_flag}"
+		return 0
+	fi
+
+	echo "==> [R86S] 正在向 root@${target} 同步 twrt-pkg-upgrade 并跟随官方原版检查/升级软件包..."
+	expect -c "
+		log_user 0
+		set timeout 30
+		spawn scp -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \"${pkg_script}\" \"root@${target}:/usr/sbin/twrt-pkg-upgrade\"
+		expect {
+			\"*assword:*\" { send \"${router_pass}\r\"; exp_continue }
+			eof
+		}
+	"
+	expect -c "
+		set timeout 180
+		spawn ssh -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \"root@${target}\" \"chmod +x /usr/sbin/twrt-pkg-upgrade && /usr/sbin/twrt-pkg-upgrade ${extra_flag}\"
+		expect {
+			\"*assword:*\" { send \"${router_pass}\r\"; exp_continue }
+			eof
+		}
+	"
+}
+
 cmd_promote() {
 	local tag="${1:?用法: $0 promote <release_tag>}"
 	echo "==> 正在核查 sadpig/Twrt Release: ${tag} ..."
@@ -577,11 +629,12 @@ case "${1:-help}" in
 	apply-live)     cmd_apply_live "${2:-192.168.11.1}" ;;
 	fix-passwall)   cmd_fix_passwall "${2:-192.168.11.1}" ;;
 	update-rules)   cmd_update_rules "${2:-all}" ;;
+	upgrade-pkgs)   shift; cmd_upgrade_pkgs "$@" ;;
 	upgrade-router) cmd_upgrade_router "${2:-192.168.11.1}" "${3:-}" ;;
 	ota)            shift; cmd_ota "$@" ;;
 	*)
 		echo "Twrt 多设备统一管理脚本"
-		echo "用法: $0 {list|status [IP]|sync-upstream [--json]|bump-upstream [--branch X] [--rootfs Y] [--apply]|promote <tag>|check|build <device> [step]|apply-live [IP]|fix-passwall [IP|adb]|update-rules [all|IP|adb]|upgrade-router [IP] [IMG]|ota [all|r86s [IP]|openf50] [--check|--dry-run|--backup]}"
+		echo "用法: $0 {list|status [IP]|sync-upstream [--json]|bump-upstream [--branch X] [--rootfs Y] [--apply]|promote <tag>|check|build <device> [step]|apply-live [IP]|fix-passwall [IP|adb]|update-rules [all|IP|adb]|upgrade-pkgs [all|IP|adb] [--check]|upgrade-router [IP] [IMG]|ota [all|r86s [IP]|openf50] [--check|--dry-run|--backup]}"
 		exit 1
 		;;
 esac
