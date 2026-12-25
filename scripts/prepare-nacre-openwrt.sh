@@ -47,22 +47,25 @@ cmd_bundle() {
 	[ -d "${repo_dir}/openwrt/luci-app-nacre" ] || { echo "错误: 找不到 ${repo_dir}/openwrt/luci-app-nacre" >&2; exit 1; }
 	[ -s "${bin_path}" ] || { echo "错误: 找不到 Nacre 静态二进制 ${bin_path}" >&2; exit 1; }
 
-	local ver="1.0.0"
+	local ver="1.0.0" commit="unknown"
 	[ -s "${repo_dir}/VERSION" ] && ver="$(tr -d '[:space:]' < "${repo_dir}/VERSION")"
+	commit="$(git -C "${repo_dir}" rev-parse --short=8 HEAD 2>/dev/null || echo 'unknown')"
 
 	rm -rf "${out_dir}"
 	mkdir -p "${out_dir}/bin" "${out_dir}/packages"
 	printf '%s\n' "${ver}" > "${out_dir}/VERSION"
+	printf '%s\n' "${commit}" > "${out_dir}/COMMIT"
 	cp -f "${bin_path}" "${out_dir}/bin/nacre"
 	chmod 0755 "${out_dir}/bin/nacre"
 
 	cp -Rf "${repo_dir}/openwrt/nacre" "${out_dir}/packages/nacre"
 	cp -Rf "${repo_dir}/openwrt/luci-app-nacre" "${out_dir}/packages/luci-app-nacre"
+	printf '{"version":"%s","commit":"%s"}\n' "${ver}" "${commit}" > "${out_dir}/packages/nacre/files/version.json"
 
 	# 脱敏与共存默认配置处理
 	sanitize_nacre_config "${out_dir}/packages/nacre/files/nacre.config"
 
-	# 同步版本并移除 PKG_BUILD_DEPENDS:=rust/host，改用预编译静态二进制，避免 OpenWrt 源码重编 Rust 工具链
+	# 同步版本、移除 PKG_BUILD_DEPENDS:=rust/host，并自动安装 version.json 供 nacre-upgrade.sh 读取
 	python3 - "${out_dir}/packages/nacre/Makefile" "${out_dir}/packages/luci-app-nacre/Makefile" "${ver}" <<'PY'
 import re
 import sys
@@ -82,6 +85,13 @@ txt = re.sub(
     txt,
     flags=re.S,
 )
+if "version.json" not in txt:
+    txt = re.sub(
+        r"(\$\(INSTALL_DIR\)\s+\$\(1\)/usr/share/nacre\n)",
+        r"\1\t$(INSTALL_DATA) ./files/version.json $(1)/usr/share/nacre/version.json\n",
+        txt,
+        count=1,
+    )
 nacre_mk.write_text(txt, encoding="utf-8")
 
 ltxt = luci_mk.read_text(encoding="utf-8")
@@ -92,7 +102,7 @@ PY
 	cp -f "${out_dir}/bin/nacre" "${out_dir}/packages/nacre/files/nacre.bin"
 	chmod 0755 "${out_dir}/packages/nacre/files/nacre.bin"
 
-	echo "==> Nacre OpenWrt 物料包准备完成: ${out_dir} (version=${ver})"
+	echo "==> Nacre OpenWrt 物料包准备完成: ${out_dir} (version=${ver}, commit=${commit})"
 }
 
 cmd_inject_source() {
@@ -141,10 +151,15 @@ cmd_inject_rootfs() {
 	cp -f "${bundle_dir}/packages/nacre/files/nacre.init" "${rootfs_dir}/etc/init.d/nacre"
 	chmod 0755 "${rootfs_dir}/etc/init.d/nacre"
 
-	for s in nacre-fw.sh nacre-rules-update.sh nacre-traffic.sh nacre-nodes.sh nacre-log.sh; do
-		cp -f "${bundle_dir}/packages/nacre/files/${s}" "${rootfs_dir}/usr/share/nacre/${s}"
-		chmod 0755 "${rootfs_dir}/usr/share/nacre/${s}"
+	for s in "${bundle_dir}/packages/nacre/files/"*.sh; do
+		[ -f "${s}" ] || continue
+		cp -f "${s}" "${rootfs_dir}/usr/share/nacre/$(basename "${s}")"
+		chmod 0755 "${rootfs_dir}/usr/share/nacre/$(basename "${s}")"
 	done
+	if [ -f "${bundle_dir}/packages/nacre/files/version.json" ]; then
+		cp -f "${bundle_dir}/packages/nacre/files/version.json" "${rootfs_dir}/usr/share/nacre/version.json"
+		chmod 0644 "${rootfs_dir}/usr/share/nacre/version.json"
+	fi
 
 	cp -Rf "${bundle_dir}/packages/luci-app-nacre/root/usr/share/." "${rootfs_dir}/usr/share/"
 	cp -Rf "${bundle_dir}/packages/luci-app-nacre/htdocs/luci-static/resources/view/nacre/." \

@@ -563,10 +563,15 @@ if [ -d /in/luci-plugin ]; then
         chmod 0600 $R/etc/config/nacre
         cp /in/nacre-bundle/packages/nacre/files/nacre.init $R/etc/init.d/nacre
         chmod 0755 $R/etc/init.d/nacre
-        for ns in nacre-fw.sh nacre-rules-update.sh nacre-traffic.sh nacre-nodes.sh nacre-log.sh; do
-            cp "/in/nacre-bundle/packages/nacre/files/$ns" "$R/usr/share/nacre/$ns"
-            chmod 0755 "$R/usr/share/nacre/$ns"
+        for ns in /in/nacre-bundle/packages/nacre/files/*.sh; do
+            [ -f "$ns" ] || continue
+            cp "$ns" "$R/usr/share/nacre/$(basename "$ns")"
+            chmod 0755 "$R/usr/share/nacre/$(basename "$ns")"
         done
+        if [ -f /in/nacre-bundle/packages/nacre/files/version.json ]; then
+            cp /in/nacre-bundle/packages/nacre/files/version.json $R/usr/share/nacre/version.json
+            chmod 0644 $R/usr/share/nacre/version.json
+        fi
         cp -a /in/nacre-bundle/packages/luci-app-nacre/root/usr/share/. $R/usr/share/
         cp -a /in/nacre-bundle/packages/luci-app-nacre/htdocs/luci-static/resources/view/nacre/. \
             $R/www/luci-static/resources/view/nacre/

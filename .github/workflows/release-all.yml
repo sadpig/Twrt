@@ -219,11 +219,22 @@ jobs:
           fetch-depth: 0
 
       - name: Set Build Version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           suf=""
           [ "${IS_PRE}" = "true" ] && suf="-pre"
-          echo "TAG_VERSION=${{ matrix.device.release_prefix }}$(date +'%Y.%m.%d')${suf}" >> "$GITHUB_ENV"
+          base="${{ matrix.device.release_prefix }}$(date +'%Y.%m.%d')${suf}"
+          TAG="${base}"
+          n=1
+          while gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+                [ -n "$(git ls-remote --tags origin "refs/tags/$TAG")" ]; do
+            n=$((n + 1))
+            TAG="${base}-${n}"
+          done
+          echo "TAG_VERSION=${TAG}" >> "$GITHUB_ENV"
           echo "BUILD_DATE=$(date +'%Y-%m-%d %H:%M:%S')" >> "$GITHUB_ENV"
+          echo "==> Release Tag: ${TAG}"
 
       - name: Free Disk Space
         uses: coder-xiaomo/free-disk-space@main
@@ -323,12 +334,19 @@ jobs:
           ls -lh release_files/
 
           UP_BR="${TWRT_UPSTREAM_BRANCH:-$(python3 -c 'import json; print(json.load(open("devices.json"))["upstream"]["branch"])')}"
+          NACRE_DESC="未内置"
+          if [ -s "${{ runner.temp }}/nacre-bundle/VERSION" ]; then
+            _nv="$(tr -d '[:space:]' < "${{ runner.temp }}/nacre-bundle/VERSION")"
+            _nc="$(tr -d '[:space:]' < "${{ runner.temp }}/nacre-bundle/COMMIT" 2>/dev/null || echo '')"
+            NACRE_DESC="\`nacre\` + \`luci-app-nacre\` (\`sadpig/nacre\` v${_nv}${_nc:+ @ \`${_nc}\`}，含 \`nacre-upgrade.sh\`，默认关闭与 PassWall 零冲突共存)"
+          fi
           cat > release_notes.md <<EOF
           ### Twrt ${{ matrix.device.name }} — ${{ env.TAG_VERSION }}
           - **编译时间**：${{ env.BUILD_DATE }} (CST)
           - **上游基线**：官方 OpenWrt \`${UP_BR}\` (Linux 6.12 LTS · 原生 \`apk\` 包管理器 · 零第三方综合大源)
           - **默认管理地址**：\`${{ matrix.device.default_ip }}/24\`（用户名 \`root\`，默认密码 \`root\`）
-          - **共享与内置能力**：\`shared/passwall\`（官方原版 PassWall + 6 文件自愈 + 国内与外企直连规则源 \`enterprise-direct.txt\` + DoH）、\`nacre\` + \`luci-app-nacre\`（\`sadpig/nacre\` v1 后量子隐匿代理客户端 + 纯 JS LuCI 界面，默认关闭与 PassWall 零冲突共存）、\`twrt-upgrade\`（多设备 SHA-256 OTA）、\`twrt-pkg-upgrade\`（原版软件在线追平）、设备硬件调优脚本
+          - **内置 Nacre 客户端**：${NACRE_DESC}
+          - **共享与内置能力**：\`shared/passwall\`（官方原版 PassWall + 6 文件自愈 + 国内与外企直连规则源 \`enterprise-direct.txt\` + DoH）、\`twrt-upgrade\`（多设备 SHA-256 OTA）、\`twrt-pkg-upgrade\`（原版软件在线追平）、设备硬件调优脚本
           - **在线升级**：整包 OTA 运行 \`twrt-upgrade\`；日常应用跟随原版升级运行 \`twrt-pkg-upgrade\`
           EOF
           cat release_notes.md >> "$GITHUB_STEP_SUMMARY"
@@ -377,11 +395,22 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Set Build Version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           suf=""
           [ "${IS_PRE}" = "true" ] && suf="-pre"
-          echo "TAG_VERSION=${{ matrix.device.release_prefix }}$(date +'%Y.%m.%d')${suf}" >> "$GITHUB_ENV"
+          base="${{ matrix.device.release_prefix }}$(date +'%Y.%m.%d')${suf}"
+          TAG="${base}"
+          n=1
+          while gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+                [ -n "$(git ls-remote --tags origin "refs/tags/$TAG")" ]; do
+            n=$((n + 1))
+            TAG="${base}-${n}"
+          done
+          echo "TAG_VERSION=${TAG}" >> "$GITHUB_ENV"
           echo "BUILD_DATE=$(date +'%Y-%m-%d %H:%M:%S')" >> "$GITHUB_ENV"
+          echo "==> Release Tag: ${TAG}"
       - name: Resolve Nacre Architecture
         id: nacre_arch
         run: |
@@ -414,11 +443,18 @@ jobs:
           (cd release_files && sha256sum *.img.gz *.bin *.tar.gz 2>/dev/null > sha256sums || true)
           ls -lh release_files/
           UP_VER="${TWRT_UPSTREAM_ROOTFS:-$(python3 -c 'import json; print(json.load(open("devices.json"))["upstream"]["rootfs_release"])')}"
+          NACRE_DESC="未内置"
+          if [ -s "${{ runner.temp }}/nacre-bundle/VERSION" ]; then
+            _nv="$(tr -d '[:space:]' < "${{ runner.temp }}/nacre-bundle/VERSION")"
+            _nc="$(tr -d '[:space:]' < "${{ runner.temp }}/nacre-bundle/COMMIT" 2>/dev/null || echo '')"
+            NACRE_DESC="\`nacre\` + \`luci-app-nacre\` (\`sadpig/nacre\` v${_nv}${_nc:+ @ \`${_nc}\`})"
+          fi
           cat > release_notes.md <<EOF
           ### Twrt ${{ matrix.device.name }} — ${{ env.TAG_VERSION }}
           - **编译时间**：${{ env.BUILD_DATE }} (CST)
           - **构建方式**：官方 OpenWrt \`${UP_VER}\` APK ImageBuilder 极速装配
-          - **内置扩展**：\`shared/passwall\`（官方原版 PassWall + 自愈 + 国内/外企直连规则源）、\`nacre\` + \`luci-app-nacre\`（\`sadpig/nacre\` OpenWrt 客户端）、Vantage 中文控制台、\`twrt-upgrade\`、\`twrt-pkg-upgrade\`、BBR+FQ
+          - **内置 Nacre 客户端**：${NACRE_DESC}
+          - **内置扩展**：\`shared/passwall\`（官方原版 PassWall + 自愈 + 国内/外企直连规则源）、Vantage 中文控制台、\`twrt-upgrade\`、\`twrt-pkg-upgrade\`、BBR+FQ
           EOF
           cat release_notes.md >> "$GITHUB_STEP_SUMMARY"
       - name: Publish GitHub Release
