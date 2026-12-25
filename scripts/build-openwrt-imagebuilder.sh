@@ -159,6 +159,12 @@ if [ -d "${DEVICE_DIR}/files" ]; then
 	rm -f "${OVERLAY_DIR}/.gitkeep"
 fi
 
+# 若传入 Nacre OpenWrt 物料包 (TWRT_NACRE_BUNDLE)，注入静态二进制与纯 JS LuCI 界面
+if [ -n "${TWRT_NACRE_BUNDLE:-}" ] && [ -s "${TWRT_NACRE_BUNDLE}/bin/nacre" ]; then
+	/bin/bash "${ROOT_DIR}/scripts/prepare-nacre-openwrt.sh" inject-rootfs \
+		"${TWRT_NACRE_BUNDLE}" "${OVERLAY_DIR}" "${ROOT_DIR}/devices/openf50/tools/po2lmo.py"
+fi
+
 # 追平官方 GitHub 最新三大代理内核（Xray-core / Sing-Box musl / Hysteria2），避免 SourceForge 源滞后
 if [ "${INCLUDE_PASSWALL}" = "1" ]; then
 	_ib_xray=""; _ib_sb=""; _ib_hy2=""
@@ -197,7 +203,7 @@ chmod +x \
 	"${OVERLAY_DIR}"/usr/lib/twrt/* 2>/dev/null || true
 
 echo "==> [4/5] 汇总软件包列表..."
-PKG_LIST="luci-nginx nginx-ssl nginx-ssl-util nginx-mod-luci uwsgi-luci-support -uhttpd -dnsmasq dnsmasq-full nftables-json kmod-nft-tproxy kmod-nft-socket kmod-nft-offload kmod-tcp-bbr kmod-sched-core kmod-sched tc-tiny luci-app-firewall luci-app-package-manager luci-app-ttyd luci-app-upnp luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn luci-i18n-ttyd-zh-cn luci-i18n-upnp-zh-cn curl wget-ssl ca-bundle bash htop nano jq unzip ip-full openssh-sftp-server zram-swap ethtool"
+PKG_LIST="luci-nginx nginx-ssl nginx-ssl-util nginx-mod-luci uwsgi-luci-support -uhttpd -dnsmasq dnsmasq-full nftables-json kmod-nft-tproxy kmod-nft-socket kmod-nft-offload kmod-tun kmod-tcp-bbr kmod-sched-core kmod-sched tc-tiny luci-app-firewall luci-app-package-manager luci-app-ttyd luci-app-upnp luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn luci-i18n-ttyd-zh-cn luci-i18n-upnp-zh-cn curl wget-ssl ca-bundle bash htop nano jq unzip ip-full openssh-sftp-server zram-swap ethtool"
 
 if [ "${INCLUDE_PASSWALL}" = "1" ]; then
 	PKG_LIST="${PKG_LIST} luci-app-passwall luci-i18n-passwall-zh-cn xray-core sing-box hysteria chinadns-ng geoview"

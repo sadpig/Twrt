@@ -162,6 +162,11 @@ PY
 		"${OPENWRT_DIR}"/package/base-files/files/usr/sbin/* \
 		"${OPENWRT_DIR}"/package/base-files/files/usr/lib/twrt/* 2>/dev/null || true
 
+	# 3b. 若传入 Nacre OpenWrt 物料包 (TWRT_NACRE_BUNDLE)，自动注入原生 nacre + luci-app-nacre 包
+	if [ -n "${TWRT_NACRE_BUNDLE:-}" ] && [ -d "${TWRT_NACRE_BUNDLE}/packages/nacre" ]; then
+		/bin/bash "${ROOT_DIR}/scripts/prepare-nacre-openwrt.sh" inject-source "${TWRT_NACRE_BUNDLE}" "${OPENWRT_DIR}"
+	fi
+
 	# 4. 依次应用公共补丁与设备专属补丁
 	apply_patches_from "${COMMON_DIR}/patches"
 	apply_patches_from "${DEVICE_DIR}/patches"
@@ -172,6 +177,16 @@ PY
 	if [ -f "${DEVICE_DIR}/${CONFIG_FILE}" ]; then
 		echo >> .config
 		cat "${DEVICE_DIR}/${CONFIG_FILE}" >> .config
+	fi
+	if [ -n "${TWRT_NACRE_BUNDLE:-}" ] && [ -d "${TWRT_NACRE_BUNDLE}/packages/nacre" ]; then
+		cat >> .config <<'EOF'
+
+# Twrt 内置 sadpig/nacre OpenWrt 客户端与纯 JS LuCI 管理套件
+CONFIG_PACKAGE_kmod-tun=y
+CONFIG_PACKAGE_nacre=y
+CONFIG_PACKAGE_luci-app-nacre=y
+CONFIG_PACKAGE_luci-i18n-nacre-zh-cn=y
+EOF
 	fi
 
 	make defconfig

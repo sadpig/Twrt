@@ -95,9 +95,112 @@ jobs:
           print("run_openf50=" + ("true" if f50 else "false"))
           PY
 
+  build-nacre:
+    name: Build Nacre OpenWrt Client (${{ matrix.arch }})
+    needs: plan
+    if: needs.plan.outputs.has_openwrt == 'true' || needs.plan.outputs.has_ib == 'true' || needs.plan.outputs.run_openf50 == 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+    steps:
+      - name: Check Nacre Deploy Key Availability
+        id: key_check
+        env:
+          HAS_KEY: ${{ secrets.NACRE_DEPLOY_KEY != '' }}
+        run: |
+          if [ "${HAS_KEY}" = "true" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "==> 未配置 NACRE_DEPLOY_KEY Secret，跳过打包私有仓 sadpig/nacre 客户端。"
+          fi
+
+      - name: Checkout Twrt Repository
+        if: steps.key_check.outputs.enabled == 'true'
+        uses: actions/checkout@v7
+
+      - name: Checkout Private sadpig/nacre Repository (Read-Only Deploy Key)
+        if: steps.key_check.outputs.enabled == 'true'
+        uses: actions/checkout@v7
+        with:
+          repository: sadpig/nacre
+          path: nacre-src
+          ssh-key: ${{ secrets.NACRE_DEPLOY_KEY }}
+          fetch-depth: 1
+
+      - name: Install Native musl & Rust Toolchain
+        if: steps.key_check.outputs.enabled == 'true'
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y musl-tools pkg-config build-essential file curl python3 >/dev/null
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          else
+            rustup toolchain install stable --profile minimal --no-self-update
+            rustup default stable
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup target add "${{ matrix.target }}"
+          rustc --version
+          cargo --version
+
+      - name: Cache Nacre Cargo Registry & Target
+        if: steps.key_check.outputs.enabled == 'true'
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            nacre-src/target
+          key: nacre-musl-${{ matrix.arch }}-${{ hashFiles('nacre-src/Cargo.lock') }}
+          restore-keys: |
+            nacre-musl-${{ matrix.arch }}-
+
+      - name: Compile Static musl Nacre Binary & Stage OpenWrt Bundle
+        if: steps.key_check.outputs.enabled == 'true'
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          TARGET="${{ matrix.target }}"
+          TARGET_ENV="$(printf '%s' "$TARGET" | tr 'a-z-' 'A-Z_')"
+          export CC="musl-gcc"
+          export "CC_${TARGET_ENV}=musl-gcc"
+          export "CARGO_TARGET_${TARGET_ENV}_LINKER=musl-gcc"
+          export RUSTFLAGS="-C target-feature=+crt-static"
+
+          (cd nacre-src && cargo build --release --package nacre-cli --bin nacre --target "$TARGET")
+
+          BIN="nacre-src/target/${TARGET}/release/nacre"
+          ls -lh "$BIN"
+          file "$BIN"
+          "$BIN" --version
+
+          chmod +x ./scripts/prepare-nacre-openwrt.sh
+          ./scripts/prepare-nacre-openwrt.sh bundle nacre-src "$BIN" "nacre-bundle-${{ matrix.arch }}"
+
+      - name: Upload Nacre OpenWrt Bundle Artifact
+        if: steps.key_check.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: nacre-openwrt-${{ matrix.arch }}
+          path: nacre-bundle-${{ matrix.arch }}
+          retention-days: 2
+
   build-openwrt-source:
     name: Build OpenWrt (${{ matrix.device.id }} / ${{ matrix.device.arch }})
-    needs: plan
+    needs: [plan, build-nacre]
     if: needs.plan.outputs.has_openwrt == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 330
@@ -149,9 +252,28 @@ jobs:
           git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git config --global user.name "github-actions[bot]"
 
-      - name: Clone & Prepare OpenWrt Source
+      - name: Resolve Nacre Architecture
+        id: nacre_arch
         run: |
-          chmod +x ./twrt.sh ./scripts/build-openwrt-source.sh
+          case "${{ matrix.device.arch }}" in
+            x86_64*)  echo "arch=x86_64" >> "$GITHUB_OUTPUT" ;;
+            aarch64*) echo "arch=aarch64" >> "$GITHUB_OUTPUT" ;;
+            *)        echo "arch=" >> "$GITHUB_OUTPUT" ;;
+          esac
+
+      - name: Download Nacre OpenWrt Bundle
+        if: steps.nacre_arch.outputs.arch != ''
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: nacre-openwrt-${{ steps.nacre_arch.outputs.arch }}
+          path: ${{ runner.temp }}/nacre-bundle
+
+      - name: Clone & Prepare OpenWrt Source
+        env:
+          TWRT_NACRE_BUNDLE: ${{ runner.temp }}/nacre-bundle
+        run: |
+          chmod +x ./twrt.sh ./scripts/build-openwrt-source.sh ./scripts/prepare-nacre-openwrt.sh
           ./twrt.sh build "${{ matrix.device.id }}" clone
           ./twrt.sh build "${{ matrix.device.id }}" prepare
 
@@ -163,6 +285,8 @@ jobs:
           prefix: ${{ github.workspace }}/openwrt
 
       - name: Verify Target Config After Cache Restore
+        env:
+          TWRT_NACRE_BUNDLE: ${{ runner.temp }}/nacre-bundle
         run: |
           cd openwrt
           kcfg="${{ matrix.device.target_kconfig }}"
@@ -171,9 +295,12 @@ jobs:
             cat "../shared/openwrt-common/.config" > .config
             echo >> .config
             cat "../${{ matrix.device.path }}/.config" >> .config
+            if [ -d "${TWRT_NACRE_BUNDLE}/packages/nacre" ]; then
+              printf '\nCONFIG_PACKAGE_kmod-tun=y\nCONFIG_PACKAGE_nacre=y\nCONFIG_PACKAGE_luci-app-nacre=y\nCONFIG_PACKAGE_luci-i18n-nacre-zh-cn=y\n' >> .config
+            fi
             make defconfig
           fi
-          grep -E "^CONFIG_TARGET_(x86|rockchip|mediatek|armsr|bcm27xx)" .config | head -n 10 || true
+          grep -E "^CONFIG_TARGET_(x86|rockchip|mediatek|armsr|bcm27xx)|^CONFIG_PACKAGE_.*nacre" .config | head -n 15 || true
 
       - name: Compile Firmware
         run: ./twrt.sh build "${{ matrix.device.id }}" compile
@@ -188,6 +315,11 @@ jobs:
           cp -f openwrt/bin/targets/*/*/sha256sums release_files/ 2>/dev/null || true
           cp -f openwrt/bin/targets/*/*/profiles.json release_files/ 2>/dev/null || true
           cp -f openwrt/.config "release_files/${{ matrix.device.id }}.config" 2>/dev/null || true
+          # 一并发布独立原生 Nacre OpenWrt 25.12 APK 包（方便独立热装/升级）
+          find openwrt/bin -type f -name '*nacre*.apk' -exec cp -f {} release_files/ \; 2>/dev/null || true
+          if ls release_files/*nacre*.apk >/dev/null 2>&1; then
+            (cd release_files && sha256sum *nacre*.apk >> sha256sums)
+          fi
           ls -lh release_files/
 
           UP_BR="${TWRT_UPSTREAM_BRANCH:-$(python3 -c 'import json; print(json.load(open("devices.json"))["upstream"]["branch"])')}"
@@ -196,7 +328,7 @@ jobs:
           - **编译时间**：${{ env.BUILD_DATE }} (CST)
           - **上游基线**：官方 OpenWrt \`${UP_BR}\` (Linux 6.12 LTS · 原生 \`apk\` 包管理器 · 零第三方综合大源)
           - **默认管理地址**：\`${{ matrix.device.default_ip }}/24\`（用户名 \`root\`，默认密码 \`root\`）
-          - **共享与内置能力**：\`shared/passwall\`（官方原版 PassWall + 6 文件自愈 + 国内与外企直连规则源 \`enterprise-direct.txt\` + DoH）、\`twrt-upgrade\`（多设备 SHA-256 OTA）、\`twrt-pkg-upgrade\`（原版软件在线追平）、设备硬件调优脚本
+          - **共享与内置能力**：\`shared/passwall\`（官方原版 PassWall + 6 文件自愈 + 国内与外企直连规则源 \`enterprise-direct.txt\` + DoH）、\`nacre\` + \`luci-app-nacre\`（\`sadpig/nacre\` v1 后量子隐匿代理客户端 + 纯 JS LuCI 界面，默认关闭与 PassWall 零冲突共存）、\`twrt-upgrade\`（多设备 SHA-256 OTA）、\`twrt-pkg-upgrade\`（原版软件在线追平）、设备硬件调优脚本
           - **在线升级**：整包 OTA 运行 \`twrt-upgrade\`；日常应用跟随原版升级运行 \`twrt-pkg-upgrade\`
           EOF
           cat release_notes.md >> "$GITHUB_STEP_SUMMARY"
@@ -223,7 +355,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PREFIX: ${{ matrix.device.release_prefix }}
         run: |
-          old_tags="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq --arg p "$PREFIX" '[.[] | select(.tag_name | startswith($p))] | .[10:] | .[].tag_name')"
+          old_tags="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" | jq -r --arg p "$PREFIX" '[.[] | select(.tag_name | startswith($p))] | .[10:] | .[].tag_name')"
           for t in $old_tags; do
             echo "==> 清理旧版本 Release: $t"
             gh release delete "$t" -R "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
@@ -231,7 +363,7 @@ jobs:
 
   build-openwrt-imagebuilder:
     name: Build ImageBuilder (${{ matrix.device.id }} / ${{ matrix.device.arch }})
-    needs: plan
+    needs: [plan, build-nacre]
     if: needs.plan.outputs.has_ib == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -250,13 +382,30 @@ jobs:
           [ "${IS_PRE}" = "true" ] && suf="-pre"
           echo "TAG_VERSION=${{ matrix.device.release_prefix }}$(date +'%Y.%m.%d')${suf}" >> "$GITHUB_ENV"
           echo "BUILD_DATE=$(date +'%Y-%m-%d %H:%M:%S')" >> "$GITHUB_ENV"
+      - name: Resolve Nacre Architecture
+        id: nacre_arch
+        run: |
+          case "${{ matrix.device.arch }}" in
+            x86_64*)  echo "arch=x86_64" >> "$GITHUB_OUTPUT" ;;
+            aarch64*) echo "arch=aarch64" >> "$GITHUB_OUTPUT" ;;
+            *)        echo "arch=" >> "$GITHUB_OUTPUT" ;;
+          esac
+      - name: Download Nacre OpenWrt Bundle
+        if: steps.nacre_arch.outputs.arch != ''
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: nacre-openwrt-${{ steps.nacre_arch.outputs.arch }}
+          path: ${{ runner.temp }}/nacre-bundle
       - name: Install ImageBuilder Host Dependencies
         run: |
           sudo apt-get -qq update
-          sudo apt-get -qq install -y build-essential libncurses5-dev gawk git libssl-dev gettext zlib1g-dev swig unzip time rsync zstd file python3 curl
+          sudo apt-get -qq install -y build-essential libncurses5-dev gawk git libssl-dev gettext zlib1g-dev swig unzip time rsync zstd file python3 curl jq
       - name: Assemble Firmware via Official OpenWrt ImageBuilder
+        env:
+          TWRT_NACRE_BUNDLE: ${{ runner.temp }}/nacre-bundle
         run: |
-          chmod +x ./scripts/build-openwrt-imagebuilder.sh
+          chmod +x ./scripts/build-openwrt-imagebuilder.sh ./scripts/prepare-nacre-openwrt.sh
           ./scripts/build-openwrt-imagebuilder.sh "${{ matrix.device.id }}" "${{ runner.temp }}/ib-${{ matrix.device.id }}"
       - name: Organize Release Files
         run: |
@@ -269,7 +418,7 @@ jobs:
           ### Twrt ${{ matrix.device.name }} — ${{ env.TAG_VERSION }}
           - **编译时间**：${{ env.BUILD_DATE }} (CST)
           - **构建方式**：官方 OpenWrt \`${UP_VER}\` APK ImageBuilder 极速装配
-          - **内置扩展**：\`shared/passwall\`（官方原版 PassWall + 自愈 + 国内/外企直连规则源）、Vantage 中文控制台、\`twrt-upgrade\`、\`twrt-pkg-upgrade\`、BBR+FQ
+          - **内置扩展**：\`shared/passwall\`（官方原版 PassWall + 自愈 + 国内/外企直连规则源）、\`nacre\` + \`luci-app-nacre\`（\`sadpig/nacre\` OpenWrt 客户端）、Vantage 中文控制台、\`twrt-upgrade\`、\`twrt-pkg-upgrade\`、BBR+FQ
           EOF
           cat release_notes.md >> "$GITHUB_STEP_SUMMARY"
       - name: Publish GitHub Release
@@ -286,7 +435,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PREFIX: ${{ matrix.device.release_prefix }}
         run: |
-          old_tags="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq --arg p "$PREFIX" '[.[] | select(.tag_name | startswith($p))] | .[10:] | .[].tag_name')"
+          old_tags="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" | jq -r --arg p "$PREFIX" '[.[] | select(.tag_name | startswith($p))] | .[10:] | .[].tag_name')"
           for t in $old_tags; do
             echo "==> 清理旧版本 Release: $t"
             gh release delete "$t" -R "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
@@ -294,7 +443,7 @@ jobs:
 
   build-openf50:
     name: Build OpenF50 (ZTE F50 / U30 Air / V50 · aarch64)
-    needs: plan
+    needs: [plan, build-nacre]
     if: needs.plan.outputs.run_openf50 == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 340
@@ -417,7 +566,16 @@ jobs:
           path: devices/openf50/upstream/out-7.2
           key: kernel-${{ steps.kv.outputs.kv72 }}-${{ steps.kv.outputs.treeup }}
 
+      - name: Download Nacre OpenWrt Bundle (aarch64)
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: nacre-openwrt-aarch64
+          path: ${{ runner.temp }}/nacre-bundle
+
       - name: Build RootFS, Audit & Publish Release
+        env:
+          OPENF50_NACRE_BUNDLE: ${{ runner.temp }}/nacre-bundle
         run: |
           pre=""
           [ "${IS_PRE}" = "true" ] && pre="--prerelease"

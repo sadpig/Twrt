@@ -128,7 +128,8 @@ cmd_status() {
 				epp=$(cat /sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference 2>/dev/null || echo -)
 				pw_fix=$([ -x /etc/rc.d/S90twrt-passwall-fix ] && echo S90_ON || echo OFF)
 				pw_cnt=$(ps w | grep -E "/tmp/etc/passwall/bin/" | grep -v grep | wc -l)
-				echo "STATUS_LINE|rev=${rev}|kern=${kern}|pkg=${pkg}|pw=${pw_ver:-none}(${pw_cnt})|chn=${chn}|net=${cca}+${qd}|epp=${epp}|fix=${pw_fix}"
+				nacre_st=$([ -x /usr/bin/nacre ] && { pgrep -f "/usr/bin/nacre" >/dev/null 2>&1 && echo "ON" || echo "OFF"; } || echo "-")
+				echo "STATUS_LINE|rev=${rev}|kern=${kern}|pkg=${pkg}|pw=${pw_ver:-none}(${pw_cnt})|nacre=${nacre_st}|chn=${chn}|net=${cca}+${qd}|epp=${epp}|fix=${pw_fix}"
 			'
 			out="$(r_ssh "${ip}" 20 "${probe}" 2>/dev/null | tr -d '\r' | grep '^STATUS_LINE|' | tail -n 1 || true)"
 			if [ -n "${out}" ]; then
@@ -154,7 +155,8 @@ cmd_status() {
 			chn=$(wc -l < /usr/share/passwall/rules/chnlist 2>/dev/null || echo 0)
 			pw_fix=$([ -x /etc/rc.d/S90twrt-passwall-fix ] && echo S90_ON || echo OFF)
 			pw_cnt=$(ps w | grep -E "/tmp/etc/passwall/bin/" | grep -v grep | wc -l)
-			echo "    在线 | ver=${ver}  |  kern=${kern}  |  pkg=${pkg}  |  pw=${pw_ver:-none}(${pw_cnt})  |  chn=${chn}  |  fix=${pw_fix}"
+			nacre_st=$([ -x /usr/bin/nacre ] && { pgrep -f "/usr/bin/nacre" >/dev/null 2>&1 && echo "ON" || echo "OFF"; } || echo "-")
+			echo "    在线 | ver=${ver}  |  kern=${kern}  |  pkg=${pkg}  |  pw=${pw_ver:-none}(${pw_cnt})  |  nacre=${nacre_st}  |  chn=${chn}  |  fix=${pw_fix}"
 		' 2>/dev/null || echo "    ADB 已连接（命令采集失败）"
 	else
 		echo "    未连接（未检测到 ADB 设备）"
@@ -532,7 +534,7 @@ PY
 
 	echo "==> 正在查询 sadpig/Twrt 设备 [${target_dev}] 最新 Release (前缀=${dev_pref}, 资产=${dev_pat})..."
 	local rel_tag
-	rel_tag="$(gh api "repos/sadpig/Twrt/releases?per_page=30" --jq --arg p "${dev_pref}" --arg s "${dev_suf}" '[.[] | select((.draft|not) and (.prerelease|not) and (.tag_name | startswith($p)) and ([.assets[].name | endswith($s)] | any))][0].tag_name' 2>/dev/null || true)"
+	rel_tag="$(gh api "repos/sadpig/Twrt/releases?per_page=30" 2>/dev/null | jq -r --arg p "${dev_pref}" --arg s "${dev_suf}" '[.[] | select((.draft|not) and (.prerelease|not) and (.tag_name | startswith($p)) and ([.assets[].name | endswith($s)] | any))][0].tag_name' 2>/dev/null || true)"
 	if [ -z "${rel_tag}" ] || [ "${rel_tag}" = "null" ]; then
 		echo "错误: 未找到可用的 [${target_dev}] Release（需含 ${dev_pat} 资产）。" >&2
 		exit 1

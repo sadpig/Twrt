@@ -10,8 +10,9 @@
 - `devices.json`：全设备注册表（驱动 `./twrt.sh`、`scripts/check-repo.sh` 与 `.github/workflows/release-all.yml` 动态矩阵）。
 - `twrt.sh` / `build.sh`：统一管理入口（`list` / `status` / `sync-upstream` / `bump-upstream` / `promote` / `check` / `build <device> [step]` / `apply-live` / `fix-passwall [IP|adb]` / `update-rules [all|IP|adb]` / `upgrade-pkgs [all|IP|adb] [--check]` / `upgrade-router` / `ota [all|r86s|openf50]`）；`build.sh` 为向后兼容薄包装。
 - `scripts/`：
-  - `scripts/build-openwrt-source.sh`：标准 OpenWrt 源码编译通用引擎（组合 `shared/openwrt-common/` + `shared/passwall/` + `devices/<id>/`）。
+  - `scripts/build-openwrt-source.sh`：标准 OpenWrt 源码编译通用引擎（组合 `shared/openwrt-common/` + `shared/passwall/` + `devices/<id>/` + 可选 `TWRT_NACRE_BUNDLE`）。
   - `scripts/build-openwrt-imagebuilder.sh`：官方 OpenWrt 25.12 APK ImageBuilder 3 分钟极速构建引擎。
+  - `scripts/prepare-nacre-openwrt.sh`：`sadpig/nacre` OpenWrt 客户端统一脱敏、去 `rust/host` 依赖与三引擎装配工具（CI 使用只读 Secret `NACRE_DEPLOY_KEY` 拉取，不将私有源码提交进 Twrt）。
   - `scripts/sync-upstream.sh` / `scripts/bump-upstream.sh`：官方 OpenWrt / PassWall / Vantage / mu300-linux 上游追踪与单点版本升版校验工具。
   - `scripts/check-repo.sh`：全仓库结构校验、Bash/POSIX sh 语法全检与 OpenF50 核心单元测试。
 - `shared/`：

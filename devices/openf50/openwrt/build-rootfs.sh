@@ -209,12 +209,17 @@ if [ "$SYSTEM" = openwrt-luci ]; then
     done
     [ -s "$CAT/openf50.tr.lmo" ] || { echo "no Turkish catalog built from openwrt/luci-app-openf50/po/tr" >&2; exit 1; }
     [ -s "$CAT/openf50.zh-cn.lmo" ] || { echo "no Chinese catalog built from openwrt/luci-app-openf50/po/zh_Hans" >&2; exit 1; }
+    NACRE_BUNDLE=${OPENF50_NACRE_BUNDLE:-}
+    if [ -n "$NACRE_BUNDLE" ] && [ -s "$NACRE_BUNDLE/packages/luci-app-nacre/po/zh_Hans/nacre.po" ]; then
+        python3 "$TOP/tools/po2lmo.py" "$NACRE_BUNDLE/packages/luci-app-nacre/po/zh_Hans/nacre.po" "$CAT/nacre.zh-cn.lmo"
+    fi
     set -- -v "$THEME_APK:/in/luci-theme-aurora.apk:ro" -v "$TOP/openwrt/luci-app-openf50:/in/luci-plugin:ro" \
         -v "$TOP/openwrt/luci-overlay:/in/luci-overlay:ro" -v "$CAT:/in/catalogs:ro"
     [ "$ISTORE" = 0 ] || set -- "$@" -v "$ISTORE_PEM:/in/istore-apk.pem:ro"
     [ "$PASSWALL" = 0 ] || set -- "$@" -v "$PW_PEM:/in/openwrt-passwall-build.pem:ro" -v "$SHARED_PW:/in/shared-passwall:ro"
     [ "$PASSWALL" = 0 ] || [ -z "${PW_GH_DIR:-}" ] || [ ! -d "$PW_GH_DIR" ] || set -- "$@" -v "$PW_GH_DIR:/in/passwall-gh:ro"
     [ ! -s "${TW_PKG_UPGRADE:-}" ] || set -- "$@" -v "$TW_PKG_UPGRADE:/in/twrt-pkg-upgrade:ro"
+    [ -z "$NACRE_BUNDLE" ] || [ ! -s "$NACRE_BUNDLE/bin/nacre" ] || set -- "$@" -v "$NACRE_BUNDLE:/in/nacre-bundle:ro"
     [ "$VANTAGE" = 0 ] || set -- "$@" -v "$VDIR:/in/vantage:ro"
     [ "$KULI_HELPER" = 0 ] || set -- "$@" -v "$KULI_HELPER_APK:/in/luci-app-kuli-helper.apk:ro"
 fi
@@ -434,7 +439,7 @@ if [ -d /in/luci-plugin ]; then
     grep -q "^	option command ./usr/libexec/openf50-terminal-login.$" $R/etc/config/ttyd &&
         ! grep -v "^#" $R/etc/config/ttyd | grep -q "/bin/login" || { echo "ttyd is not configured for the panel" >&2; exit 1; }
     # the panel catalogs, named as LuCI names the language (base.zh-cn.lmo: openf50.zh-cn.lmo)
-    for f in /in/catalogs/openf50.*.lmo; do cp "$f" $R/usr/lib/lua/luci/i18n/; done
+    for f in /in/catalogs/*.lmo; do [ -e "$f" ] && cp "$f" $R/usr/lib/lua/luci/i18n/; done
     [ -s $R/www/luci-static/aurora/main.css ] || { echo "Aurora theme assets missing" >&2; exit 1; }
     # the default theme is set on first boot (etc/uci-defaults/91-openf50-luci); with Vantage bundled
     # it is the default and Aurora stays as an option
@@ -546,6 +551,27 @@ if [ -d /in/luci-plugin ]; then
         mkdir -p $R/usr/sbin
         cp /in/twrt-pkg-upgrade $R/usr/sbin/twrt-pkg-upgrade
         chmod 0755 $R/usr/sbin/twrt-pkg-upgrade
+    fi
+    # Bundled sadpig/nacre OpenWrt client & Pure-JS LuCI suite (disabled by default to coexist with PassWall)
+    if [ -s /in/nacre-bundle/bin/nacre ]; then
+        mkdir -p $R/usr/bin $R/etc/config $R/etc/init.d $R/etc/rc.d $R/usr/share/nacre \
+            $R/usr/share/luci/menu.d $R/usr/share/rpcd/acl.d $R/usr/share/ucitrack \
+            $R/www/luci-static/resources/view/nacre
+        cp /in/nacre-bundle/bin/nacre $R/usr/bin/nacre
+        chmod 0755 $R/usr/bin/nacre
+        cp /in/nacre-bundle/packages/nacre/files/nacre.config $R/etc/config/nacre
+        chmod 0600 $R/etc/config/nacre
+        cp /in/nacre-bundle/packages/nacre/files/nacre.init $R/etc/init.d/nacre
+        chmod 0755 $R/etc/init.d/nacre
+        for ns in nacre-fw.sh nacre-rules-update.sh nacre-traffic.sh nacre-nodes.sh nacre-log.sh; do
+            cp "/in/nacre-bundle/packages/nacre/files/$ns" "$R/usr/share/nacre/$ns"
+            chmod 0755 "$R/usr/share/nacre/$ns"
+        done
+        cp -a /in/nacre-bundle/packages/luci-app-nacre/root/usr/share/. $R/usr/share/
+        cp -a /in/nacre-bundle/packages/luci-app-nacre/htdocs/luci-static/resources/view/nacre/. \
+            $R/www/luci-static/resources/view/nacre/
+        n=$(sed -n "s/^START=//p" $R/etc/init.d/nacre)
+        [ -n "$n" ] && ln -sf ../init.d/nacre $R/etc/rc.d/S${n}nacre
     fi
     # System > Terminal: apk enabled ttyd itself
     [ -e $R/etc/rc.d/S99ttyd ] || { echo "ttyd is not enabled" >&2; exit 1; }

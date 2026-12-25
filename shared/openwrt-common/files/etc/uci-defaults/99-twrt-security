@@ -140,7 +140,7 @@ rm -f /etc/sysctl.d/98-twrt-r86s.conf 2>/dev/null || true
 if [ -f /etc/sysupgrade.conf ]; then
 	sed -i '/^\/etc\/sysctl\.d\/98-twrt-r86s\.conf$/d' /etc/sysupgrade.conf 2>/dev/null || true
 fi
-for p in /etc/twrt-device /etc/mihomo/ /etc/config/kuli-helper /etc/sysctl.d/98-twrt-network.conf /etc/hotplug.d/net/50-twrt-nic-tuning /etc/init.d/twrt-nic-tune /usr/sbin/twrt-nic-tune /usr/sbin/twrt-passwall-fix /usr/sbin/twrt-pkg-upgrade /usr/lib/twrt/passwall-defaults.sh /etc/init.d/twrt-passwall-fix /etc/apk/keys/openwrt-passwall-build.pem; do
+for p in /etc/twrt-device /etc/mihomo/ /etc/config/kuli-helper /etc/config/nacre /etc/nacre/ /etc/sysctl.d/98-twrt-network.conf /etc/hotplug.d/net/50-twrt-nic-tuning /etc/init.d/twrt-nic-tune /usr/sbin/twrt-nic-tune /usr/sbin/twrt-passwall-fix /usr/sbin/twrt-pkg-upgrade /usr/lib/twrt/passwall-defaults.sh /etc/init.d/twrt-passwall-fix /etc/apk/keys/openwrt-passwall-build.pem; do
 	grep -qxF "$p" /etc/sysupgrade.conf 2>/dev/null || echo "$p" >> /etc/sysupgrade.conf
 done
 

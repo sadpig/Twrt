@@ -51,7 +51,12 @@
   2. 官方 GitHub 最新版 `luci-app-passwall`（25.12+ APK）与 `luci-theme-vantage`（校验 `SHA256SUMS`）；
   3. 官方 GitHub 最新版三大代理内核：**Xray-core**（严格校验 `.dgst` SHA2-256）、**Sing-Box**（OpenWrt 原生 `musl` 静态包）、**Hysteria2**，均经 `version` 自检通过后原子替换，并自动触发 `twrt-passwall-fix` 与热重载。
 
-### 3. 硬件专属深度调优
+### 3. 全端内置 Nacre v1 后量子隐匿代理客户端（`sadpig/nacre`）
+
+- CI 通过只读 Deploy Key（`NACRE_DEPLOY_KEY`）在原生 `x86_64` 与 `aarch64` Runner 上自动静态编译 `sadpig/nacre`（纯 `musl` 零动态库依赖），由 `scripts/prepare-nacre-openwrt.sh` 统一装配至全部三设备固件（同时在 R86S / Cudy BE3600 Release 中附带独立 `.apk` 包）。
+- 打包时自动执行隐私脱敏与共存保护（清空测试服务器 IP，默认 `enabled='0'` / `transparent_proxy='0'` / `dns_hijack='0'`），与 PassWall 100% 零冲突共存；在 LuCI **服务 → Nacre**（纯 JS 适配 Vantage 主题 + 完整简体中文翻译）导入节点即可启用，且 `/etc/config/nacre` 与 `/etc/nacre/` 已纳入 `sysupgrade` 永久保留清单。
+
+### 4. 硬件专属深度调优
 
 - **R86S (`devices/r86s/`)**：`-O2` 编译优化、5 网口默认拓扑（`eth0–3` LAN / `eth4` WAN）、`S98twrt-nic-tune`（关闭 Intel `igc`/`igb` PCIe ASPM 与 EEE 根治 `eth2` 闪断掉速、BBR+FQ 原生 Pacing、`rx-udp-gro-forwarding`、Ring `4096`、1:1 MSI-X IRQ-XPS 绑核、Intel HWP `powersave + balance_power` 温控）。
 - **Cudy BE3600 / TR3600 v1 (`devices/cudy-tr3600/`)**：整合官方 OpenWrt 25.12 PR `#24596` / `#25860` 与生产实机硬件修正（512MB RAM / 232MB UBI、红/白状态灯 GPIO46/48、PWM0 风扇与 GPIO6 供电、RTL8221B WAN 口 EEE 断流修复、MT7990E 识别）；精简非必需重型组件彻底释放 overlay 空间；内置 MediaTek PPE 硬件流卸载、`99-be3600-flowtable` Wi-Fi 7 AP 快速转发表热插拔守卫与 `be3600-optimize` 体检工具。
@@ -79,8 +84,9 @@ Twrt/
 │   └── _template-imagebuilder/           #   官方 25.12 APK ImageBuilder 3 分钟极速新设备模板
 │
 ├── scripts/                              # 构建、校验与上游治理引擎
-│   ├── build-openwrt-source.sh           #   OpenWrt 源码通用编译引擎（自动写入 /etc/twrt-device）
+│   ├── build-openwrt-source.sh           #   OpenWrt 源码通用编译引擎（自动写入 /etc/twrt-device，支持内置 Nacre）
 │   ├── build-openwrt-imagebuilder.sh     #   官方 OpenWrt APK ImageBuilder 极速装配引擎
+│   ├── prepare-nacre-openwrt.sh          #   sadpig/nacre OpenWrt 客户端统一脱敏与三引擎装配工具
 │   ├── sync-upstream.sh                  #   全栈上游雷达（OpenWrt / PassWall / SF 镜像差 / 主题 / Go / mu300-linux）
 │   ├── bump-upstream.sh                  #   单点校验并升级 devices.json 上游版本
 │   └── check-repo.sh                     #   5 道全仓质量门禁（注册表、公钥指纹、域名表、YAML、ShellCheck、139 项单测）

@@ -227,7 +227,7 @@ first with \`./install.sh --check\`.
 | openf50-ubuntu-rootfs.tar.gz | Ubuntu 24.04 LTS root filesystem |
 | openf50-ubuntu-26.04-rootfs.tar.gz | Ubuntu 26.04 LTS root filesystem |
 | openf50-openwrt-rootfs.tar.gz | OpenWrt ${wrt_ver} root filesystem |
-| openf50-openwrt-luci-rootfs.tar.gz | OpenWrt ${wrt_ver} with the OPENF50 control panel (luci-app-openf50 by kanoqwq, Vantage/Aurora themes, Twrt shared PassWall self-heal) |
+| openf50-openwrt-luci-rootfs.tar.gz | OpenWrt ${wrt_ver} with the OPENF50 control panel (luci-app-openf50 by kanoqwq, Vantage/Aurora themes, Twrt shared PassWall self-heal, bundled Nacre v1 client + luci-app-nacre) |
 | openf50-extra-lang.tar.gz | LuCI and the OPENF50 panel in more languages (OpenWrt only; English, Turkish and Chinese are in the images): \`openf50-extra install lang\` on the device, or System > Languages in the panel; LuCI's catalogs from the OpenWrt ${wrt_ver} feed, the panel's AI-translated |
 | openf50-extra-panel.tar.gz | the web panel for Ubuntu: Cockpit (Ubuntu's web console: terminal, logs, services, networking, storage) and the OPENF50 page (signal, mobile data, data usage, SMS, VPN, power and CPU, Wi-Fi, updates), on the LAN only: \`sudo openf50-extra install panel\` on the device (Cockpit from Ubuntu's archive), or the installer's question |
 | openf50-extra-panel-offline.tar.gz | the same with Cockpit's packages for Ubuntu 24.04 and 26.04, for a device that is not online: \`sudo openf50-extra install panel --from openf50-extra-panel-offline.tar.gz\` |

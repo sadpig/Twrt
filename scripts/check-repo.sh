@@ -94,6 +94,7 @@ bash -n \
 	build.sh \
 	scripts/build-openwrt-source.sh \
 	scripts/build-openwrt-imagebuilder.sh \
+	scripts/prepare-nacre-openwrt.sh \
 	scripts/sync-upstream.sh \
 	scripts/bump-upstream.sh \
 	scripts/check-repo.sh \
@@ -130,6 +131,7 @@ if command -v shellcheck >/dev/null 2>&1; then
 		build.sh \
 		scripts/build-openwrt-source.sh \
 		scripts/build-openwrt-imagebuilder.sh \
+		scripts/prepare-nacre-openwrt.sh \
 		scripts/sync-upstream.sh \
 		scripts/bump-upstream.sh \
 		scripts/check-repo.sh \
