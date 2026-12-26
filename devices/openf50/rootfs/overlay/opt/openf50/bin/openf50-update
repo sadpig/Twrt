@@ -279,8 +279,8 @@ notice() {
     [ -n "$latest" ] || return 1   # offline: the note stays as it was, the next round asks again
     inst=$(installed_version)
     mkdir -p "${NOTICE%/*}"
-    # tags are dates (vYYYY.MM.DD), so they sort as text; a test release newer than the newest is no reason to note
-    if [ "$inst" != "$latest" ] && [ "$(printf '%s\n%s\n' "$inst" "$latest" | sort | tail -n1)" = "$latest" ]; then
+    # tags are dates ([openf50-]vYYYY.MM.DD), so strip optional openf50- prefix before sorting as text
+    if [ "$inst" != "$latest" ] && [ "$(printf '%s\n%s\n' "${inst#openf50-}" "${latest#openf50-}" | sort | tail -n1)" = "${latest#openf50-}" ]; then
         printf 'openf50-linux %s is out (this is %s): sudo openf50-update apply\n' "$latest" "$inst" > "$NOTICE"
     else
         rm -f "$NOTICE"
@@ -322,12 +322,13 @@ check() {
     for os in $(installed_systems); do
         [ -d "$DISK/$os.old" ] && printf 'rollback available for %s (%s)\n' "$os" "$(cat "$DISK/$os.old/etc/openf50/image-version" 2>/dev/null || echo unknown)"
     done
-    # tags are dates (vYYYY.MM.DD), so they sort as text; a device ahead of the newest release runs a test one
-    if [ "$(printf '%s\n%s\n' "$(installed_version)" "$latest" | sort | tail -n1)" != "$latest" ]; then
+    # tags are dates ([openf50-]vYYYY.MM.DD), so strip optional openf50- prefix before sorting as text
+    _inst=$(installed_version)
+    if [ "$(printf '%s\n%s\n' "${_inst#openf50-}" "${latest#openf50-}" | sort | tail -n1)" != "${latest#openf50-}" ]; then
         printf '\nThis is newer than the newest release (a test release); openf50-update apply would go back to %s.\n' "$latest"
-    elif [ "$(installed_version)" = "$latest" ] && [ "$(cat "$BOOTDIR/installed.tag" 2>/dev/null)" != "$latest" ]; then
+    elif [ "$_inst" = "$latest" ] && [ "$(cat "$BOOTDIR/installed.tag" 2>/dev/null)" != "$latest" ]; then
         printf '\nThe system is up to date; the boot image may not be. Run: openf50-update apply\n'
-    elif [ "$(installed_version)" = "$latest" ]; then
+    elif [ "$_inst" = "$latest" ]; then
         printf '\nUp to date.\n'
     else
         printf '\nRun: openf50-update apply\n'
@@ -1008,7 +1009,7 @@ module_needs() { awk '$1 == "openf50-linux" {print $2; exit}' "$1/requires" 2>/d
 version_ok() {
     [ -n "$1" ] || return 0
     case $2 in openf50-v[0-9]*|v[0-9]*) ;; *) return 0 ;; esac
-    [ "$(printf '%s\n%s\n' "$1" "$2" | sort | tail -n1)" = "$2" ]
+    [ "$(printf '%s\n%s\n' "${1#openf50-}" "${2#openf50-}" | sort | tail -n1)" = "${2#openf50-}" ]
 }
 # sha_ok HASH: a SHA-256 as sha256sum writes it (64 lowercase hex digits); nothing else ever counts as a hash, so an
 # empty or broken value can never compare equal to anything

@@ -506,7 +506,7 @@ cmd_ota() {
 			adb shell "openf50-update check"
 		else
 			echo "==> 正在触发在线 OpenF50 (ADB) 拉取 sadpig/Twrt 最新 Release 并执行保留配置升级..."
-			adb shell "openf50-update apply --yes"
+			adb shell "openf50-update apply"
 		fi
 		return 0
 	fi
